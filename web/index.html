@@ -1003,7 +1003,7 @@ async function loadWasm() {
   }
 
   // Deployed build: fetch the raw module — the host compresses it in transit
-  // (5.06 MiB on disk, ~2.49 MiB over the wire). Brotli would be 1.99 MiB, but
+  // (5.95 MiB on disk, ~2.34 MiB over the wire). Brotli would be 1.84 MiB, but
   // DecompressionStream has no "br", so a pre-compressed payload would need a
   // decoder library; the transfer is already gzipped by the server instead.
   return fetchBytes("libresvip_web.wasm", "libresvip_web.wasm");
