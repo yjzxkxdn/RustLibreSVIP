@@ -608,13 +608,17 @@ fn create_mctrl_list(curve: &ControllerCurve, version: VsqxVersion) -> Vec<Eleme
     if curve.is_empty() {
         return Vec::new();
     }
-    // The Python implementation reads a non-existent `vsqx_name` attribute here
-    // (an AttributeError for any non-empty parameter curve); the intended
-    // parameter id is the `vsq_name` mapped through the version's name table.
-    let param_id = super::vocaloid::get_param_def(&curve.name)
+    // The Python implementation used to read a non-existent `vsqx_name`
+    // attribute here (an AttributeError for any non-empty parameter curve) and
+    // 2.9.3 made the intent explicit: the parameter id is the registry's
+    // `vsq_name` mapped through the version's name table, and a curve whose
+    // parameter has no VSQX mapping is skipped.
+    let Some(param_id) = super::vocaloid::get_param_def(&curve.name)
         .and_then(|definition| definition.vsq_name)
         .map(|name| version.param_id(name))
-        .unwrap_or(curve.name.as_str());
+    else {
+        return Vec::new();
+    };
     curve
         .events
         .iter()

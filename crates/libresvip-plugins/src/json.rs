@@ -7,7 +7,7 @@ use std::path::Path;
 
 use libresvip_core::core::warning_types::{show_warning_kind, WarningKind};
 use libresvip_core::error::{IoContext, Result};
-use libresvip_core::model::base::Project;
+use libresvip_core::model::base::{Project, Track};
 use libresvip_core::options::{OptionFieldDef, Options};
 use libresvip_core::plugin::{PluginInfo, SvsPlugin};
 
@@ -15,6 +15,10 @@ use crate::plugin_infos;
 
 /// The newest OpenSVIP `Version` major this build was written against.
 const SUPPORTED_OPENSVIP_MAJOR: u32 = 1;
+
+/// Synthetic pitch-curve endpoints X Studio writes (`-3 bars`, `INT32_MAX`).
+const SENTINEL_CURVE_START: i64 = -192_000;
+const SENTINEL_CURVE_END: i64 = 1_073_741_823;
 
 pub struct JsonPlugin;
 
@@ -44,6 +48,16 @@ impl SvsPlugin for JsonPlugin {
         let bytes = libresvip_core::io::read(path).at_path(path)?;
         let text = String::from_utf8_lossy(&bytes);
         let project: Project = serde_json::from_str(&text)?;
+        // X Studio pads the pitch curve with synthetic endpoints that were never
+        // drawn; drop them so downstream formats do not see phantom notes.
+        let mut project = project;
+        for track in &mut project.track_list {
+            if let Track::Singing(track) = track {
+                track.edited_params.pitch.points.retain(|point| {
+                    !matches!(point.x, SENTINEL_CURVE_START | SENTINEL_CURVE_END) || point.y == -100
+                });
+            }
+        }
         // OpenSVIP is a third-party public specification; a newer major
         // version may carry fields this build silently drops.
         if let Some(major) = project

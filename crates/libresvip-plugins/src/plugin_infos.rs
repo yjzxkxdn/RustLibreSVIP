@@ -414,6 +414,18 @@ pub const INFO_VPR: PluginInfo = PluginInfo {
 };
 pub const INFO_VPR_VERSION: &str = "1.0.0";
 
+pub const INFO_VPRX: PluginInfo = PluginInfo {
+    id: "vprx",
+    name: "Vprx",
+    author: "SoulMelody",
+    website: "https://space.bilibili.com/175862486",
+    file_format: "VOCALOID7 project file",
+    description: "Conversion plugin for VOCALOID7 project file",
+    suffixes: &["vprx"],
+    icon_base64: None,
+};
+pub const INFO_VPRX_VERSION: &str = "1.0.0";
+
 pub const INFO_VSP: PluginInfo = PluginInfo {
     id: "vsp",
     name: "VocalinaStudio",

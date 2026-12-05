@@ -50,6 +50,7 @@ pub mod ustx;
 pub mod vfp;
 pub mod vog;
 pub mod vpr;
+pub mod vprx;
 pub mod vshp;
 pub mod vspx;
 pub mod vsq;
@@ -103,6 +104,7 @@ fn implemented_instances() -> Vec<&'static dyn SvsPlugin> {
         &vfp::PLUGIN as &'static dyn SvsPlugin,
         &vog::PLUGIN as &'static dyn SvsPlugin,
         &vpr::PLUGIN as &'static dyn SvsPlugin,
+        &vprx::PLUGIN as &'static dyn SvsPlugin,
         &vshp::PLUGIN as &'static dyn SvsPlugin,
         &vspx::PLUGIN as &'static dyn SvsPlugin,
         &vsq::PLUGIN as &'static dyn SvsPlugin,

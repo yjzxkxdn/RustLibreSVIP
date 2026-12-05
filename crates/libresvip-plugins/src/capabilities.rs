@@ -125,6 +125,10 @@ pub const ALL_CAPABILITIES: &[(&str, FormatCapabilities)] = &[
         "vpr",
         caps![Pitch, Volume, Breath, Gender, Strength, Instrumental],
     ),
+    (
+        "vprx",
+        caps![Pitch, Volume, Breath, Gender, Strength, Instrumental],
+    ),
     ("vshp", caps![Pitch, Volume, Breath, Gender, Instrumental]),
     ("vspx", caps![Pitch, Phonemes, Instrumental]),
     ("vsq", caps![Pitch, Volume, Breath, Gender, Strength, Phonemes]),

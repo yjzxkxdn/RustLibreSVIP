@@ -515,9 +515,18 @@ impl VprControllerAdapter {
         part: &VocaloidVoicePart,
         param_name: &str,
     ) -> Option<ControllerCurve> {
+        self.extract_from(part.controllers.as_deref().unwrap_or(&[]), param_name)
+    }
+
+    /// [`Self::extract`] for a bare controller list (the `vprx` parts keep the
+    /// same controller shape but live in their own module).
+    pub fn extract_from(
+        &self,
+        controllers: &[VocaloidControllers],
+        param_name: &str,
+    ) -> Option<ControllerCurve> {
         let param_def = get_param_def(param_name)?;
         let vpr_name = param_def.vpr_name?;
-        let controllers = part.controllers.as_deref().unwrap_or(&[]);
         controllers
             .iter()
             .find(|controller| controller.name.as_deref() == Some(vpr_name))
@@ -589,15 +598,25 @@ impl VprControllerAdapter {
 pub fn extract_pitch_data(
     part: &VocaloidVoicePart,
 ) -> Option<(ControllerCurve, ControllerCurve)> {
+    extract_pitch_data_from(part.controllers.as_deref().unwrap_or(&[]))
+}
+
+/// [`extract_pitch_data`] for a bare controller list (`vprx` parts).
+pub fn extract_pitch_data_from(
+    controllers: &[VocaloidControllers],
+) -> Option<(ControllerCurve, ControllerCurve)> {
     let adapter = VprControllerAdapter::new();
-    let pit_curve = adapter.extract(part, "pitch_bend")?;
-    let pbs_curve = adapter.extract(part, "pitch_bend_sens").unwrap_or_else(|| ControllerCurve {
-        name: "pitch_bend_sens".to_owned(),
-        events: Vec::new(),
-        default_value: DEFAULT_PITCH_BEND_SENSITIVITY,
-        min_value: 1,
-        max_value: MAX_PITCH_BEND_SENSITIVITY,
-    });
+    let pit_curve = adapter.extract_from(controllers, "pitch_bend")?;
+    let pbs_curve =
+        adapter
+            .extract_from(controllers, "pitch_bend_sens")
+            .unwrap_or_else(|| ControllerCurve {
+                name: "pitch_bend_sens".to_owned(),
+                events: Vec::new(),
+                default_value: DEFAULT_PITCH_BEND_SENSITIVITY,
+                min_value: 1,
+                max_value: MAX_PITCH_BEND_SENSITIVITY,
+            });
     Some((pit_curve, pbs_curve))
 }
 

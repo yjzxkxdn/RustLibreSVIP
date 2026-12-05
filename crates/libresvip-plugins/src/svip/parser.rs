@@ -97,6 +97,11 @@ impl BinarySvipParser {
         if self.options.import_pitch {
             if let Some(line) = track.opt_class_or_missing("edited_pitch_line")? {
                 params.pitch = parse_param_curve(line, pitch_from_svip)?;
+                // The binary format pads the curve with synthetic endpoints that
+                // X Studio never draws; drop them unless they are real breaks.
+                params.pitch.points.retain(|point| {
+                    !matches!(point.x, SENTINEL_CURVE_START | SENTINEL_CURVE_END) || point.y == -100
+                });
             }
         }
         if self.options.import_volume {
@@ -194,6 +199,10 @@ fn parse_vibrato(note: &XsClass, style: &XsClass) -> Result<VibratoParam> {
 fn identity(value: i64) -> i64 {
     value
 }
+
+/// Synthetic curve endpoints written by X Studio (`-3 bars`, `INT32_MAX`).
+const SENTINEL_CURVE_START: i64 = -192_000;
+const SENTINEL_CURVE_END: i64 = 1_073_741_823;
 
 /// `op=lambda x: x - 1150 if x > 1050 else -100`.
 fn pitch_from_svip(value: i64) -> i64 {
