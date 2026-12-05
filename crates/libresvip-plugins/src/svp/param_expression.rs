@@ -3,6 +3,8 @@
 use libresvip_core::core::time_sync::TimeSynchronizer;
 use libresvip_core::model::point::Point;
 
+use crate::svp::constants::TICK_RATE;
+use crate::svp::cubic::cubic_segment;
 use crate::svp::math_utils::{
     binary_find_last_index, position_to_ticks, py_round, Interpolation, RangeInterval,
 };
@@ -18,6 +20,10 @@ pub struct CurveGenerator {
     pub point_list: Vec<Point>,
     pos_indexes: Vec<(i64, usize)>,
     pub interval: Option<RangeInterval>,
+    /// 2.9.3: a `cubic` curve keeps its knots and evaluates the SynthV cubic
+    /// polynomial between them instead of sampling with `interpolation`.
+    pub cubic_points: Option<Vec<(i64, f64)>>,
+    cubic_offset: i64,
 }
 
 impl CurveGenerator {
@@ -57,7 +63,64 @@ impl CurveGenerator {
             point_list,
             pos_indexes,
             interval,
+            cubic_points: None,
+            cubic_offset: 0,
         }
+    }
+
+    /// `CurveGenerator(..., cubic_points=..., cubic_offset=..., cubic_mapping=...)`.
+    ///
+    /// The knot list is a copy: the caller passes its own points, and this
+    /// version only maps them.
+    pub fn with_cubic(
+        points: impl IntoIterator<Item = Point>,
+        interpolation: Interpolation,
+        base_value: i64,
+        interval: Option<RangeInterval>,
+        cubic_points: Vec<(i64, f64)>,
+        cubic_offset: i64,
+    ) -> Self {
+        // Duplicate knot positions are averaged (the reference folds them while
+        // walking the source list).
+        let mut knots: Vec<(i64, f64)> = Vec::new();
+        let mut count = 0u32;
+        for (pos, value) in cubic_points {
+            match knots.last_mut() {
+                Some((last_pos, last_value)) if *last_pos == pos => {
+                    count += 1;
+                    *last_value += (value - *last_value) / f64::from(count);
+                }
+                _ => {
+                    knots.push((pos, value));
+                    count = 1;
+                }
+            }
+        }
+        let mut generator = Self::new(points, interpolation, base_value, interval);
+        generator.point_list = knots
+            .iter()
+            .map(|(pos, value)| Point::new(position_to_ticks(*pos) + cubic_offset, py_round(*value)))
+            .collect();
+        generator.cubic_points = Some(knots);
+        generator.cubic_offset = cubic_offset;
+        generator
+    }
+
+    /// `curve.mode == "cubic"` for a parsed curve: the knots and the offset.
+    pub fn new_cubic(
+        cubic_points: Vec<(i64, f64)>,
+        base_value: i64,
+        interval: Option<RangeInterval>,
+        offset: i64,
+    ) -> Self {
+        Self::with_cubic(
+            std::iter::empty(),
+            Interpolation::Linear,
+            base_value,
+            interval,
+            cubic_points,
+            offset,
+        )
     }
 
     pub fn value_at_ticks(&self, ticks: i64) -> f64 {
@@ -69,6 +132,25 @@ impl CurveGenerator {
                 .unwrap_or(false)
         {
             return self.base_value as f64;
+        }
+        if let Some(knots) = self.cubic_points.as_ref() {
+            let pos = (ticks - self.cubic_offset) * TICK_RATE;
+            let indexes: Vec<(i64, usize)> = knots
+                .iter()
+                .enumerate()
+                .map(|(index, (position, _))| (*position, index))
+                .collect();
+            let Some(index) = binary_find_last_index(&indexes, pos) else {
+                return knots[0].1;
+            };
+            if index == knots.len() - 1 {
+                return knots[index].1;
+            }
+            let (x0, _y0) = knots[index];
+            let x1 = knots[index + 1].0;
+            let t = (pos - x0) as f64 / (x1 - x0) as f64;
+            let (a, b, c, d) = cubic_segment(knots, index);
+            return ((a * t + b) * t + c) * t + d;
         }
         let Some(index) = binary_find_last_index(&self.pos_indexes, ticks) else {
             return self.point_list[0].y as f64;
@@ -90,6 +172,22 @@ impl CurveGenerator {
         if self.point_list.is_empty() {
             result.push(Point::start_point_with(self.base_value));
             result.push(Point::end_point_with(self.base_value));
+            return result;
+        }
+        if self.cubic_points.is_some() {
+            let first = self.point_list[0];
+            result.push(Point::start_point_with(first.y));
+            let mut previous = first.x;
+            for point in &self.point_list[1..] {
+                let mut tick = previous;
+                while tick < point.x {
+                    result.push(Point::new(tick, py_round(self.value_at_ticks(tick))));
+                    tick += step;
+                }
+                previous = point.x;
+            }
+            result.push(Point::new(previous, py_round(self.value_at_ticks(previous))));
+            result.push(Point::end_point_with(self.point_list[self.point_list.len() - 1].y));
             return result;
         }
         let mut prev_point = self.point_list[0];

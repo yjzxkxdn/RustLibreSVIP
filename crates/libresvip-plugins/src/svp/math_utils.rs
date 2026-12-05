@@ -52,10 +52,12 @@ pub enum Interpolation {
 }
 
 impl Interpolation {
+    /// `parse_interpolation` — 2.9.3 dropped the `cubic` branch here: a cubic
+    /// curve is evaluated through [`crate::svp::cubic::cubic_segment`] instead,
+    /// and this only provides the fallback shape.
     pub fn from_mode(mode: &str) -> Self {
         match mode {
             "cosine" => Interpolation::Cosine,
-            "cubic" => Interpolation::Cubic,
             _ => Interpolation::Linear,
         }
     }
