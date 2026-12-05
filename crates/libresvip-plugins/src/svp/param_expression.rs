@@ -150,6 +150,27 @@ impl ParamExpr {
     }
 }
 
+/// `to_note_struct` — the simulator's view of one generated note.
+pub fn to_note_struct(note: &SVNote, synchronizer: &TimeSynchronizer) -> NoteStruct {
+    NoteStruct {
+        key: note.pitch,
+        start: synchronizer.get_actual_secs_from_ticks(position_to_ticks(note.onset)),
+        end: synchronizer
+            .get_actual_secs_from_ticks(position_to_ticks(note.onset + note.duration)),
+        portamento_offset: note.attributes.transition_offset(),
+        portamento_left: note.attributes.portamento_left(),
+        portamento_right: note.attributes.portamento_right(),
+        depth_left: note.attributes.depth_left(),
+        depth_right: note.attributes.depth_right(),
+        vibrato_start: note.attributes.vibrato_start(),
+        vibrato_left: note.attributes.vibrato_left(),
+        vibrato_right: note.attributes.vibrato_right(),
+        vibrato_depth: note.attributes.vibrato_depth(),
+        vibrato_frequency: note.attributes.vibrato_frequency(),
+        vibrato_phase: note.attributes.vibrato_phase(),
+    }
+}
+
 /// `PitchGenerator`.
 #[derive(Clone, Debug)]
 pub struct PitchGenerator {

@@ -184,6 +184,7 @@ pub struct OutputOptions {
     pub version_compatibility: i64,
     pub vibrato: VibratoOption,
     pub down_sample: i64,
+    pub cubic_pitch: bool,
     pub language_override: LanguageOption,
     pub write_phonemes: bool,
 }
@@ -194,6 +195,7 @@ impl Default for OutputOptions {
             version_compatibility: VERSION_BELOW_1_9_0,
             vibrato: VibratoOption::None,
             down_sample: 20,
+            cubic_pitch: false,
             language_override: LanguageOption::Mandarin,
             write_phonemes: false,
         }
@@ -206,6 +208,7 @@ impl OutputOptions {
             version_compatibility: options.int("version_compatibility", VERSION_BELOW_1_9_0),
             vibrato: VibratoOption::from_value(&options.str("vibrato", "none")),
             down_sample: options.int("down_sample", 20),
+            cubic_pitch: options.bool("cubic_pitch", false),
             language_override: LanguageOption::from_value(
                 &options.str("language_override", "mandarin"),
             ),
@@ -427,6 +430,16 @@ pub fn output_schema() -> Vec<OptionFieldDef> {
         )
         .with_description(
             "Reduce the sampling interval to improve the accuracy of parameter curves, but may cause rendering lag (e.g. Synthesizer V Studio Pro + AI voicebank). Please set this value according to your hardware configuration and actual experience.",
+        ),
+        OptionFieldDef::bool(
+            "cubic_pitch",
+            "Fit legacy pitch deviation with cubic curves (5 cents)",
+            false,
+        )
+        .with_description(
+            "For Synthesizer V 1.x only; uses the full-resolution pitch curve instead of \
+             the sampling interval. Falls back to linear if cubic fitting cannot meet the \
+             tolerance.",
         ),
         OptionFieldDef::enumerated(
             "language_override",

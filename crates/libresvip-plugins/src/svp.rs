@@ -10,6 +10,7 @@ use libresvip_core::plugin::{PluginInfo, SvsPlugin};
 use crate::plugin_infos;
 
 pub mod constants;
+pub mod cubic;
 pub mod generator;
 pub mod math_utils;
 pub mod model;
@@ -17,6 +18,7 @@ pub mod options;
 pub mod param_expression;
 pub mod parser;
 pub mod phoneme_utils;
+pub mod pitch_fit;
 pub mod synthv_pitch;
 pub mod track_merge_utils;
 

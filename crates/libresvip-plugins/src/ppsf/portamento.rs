@@ -8,16 +8,21 @@
 pub const PORTAMENTO_LINEAR: i64 = 0;
 /// `PORTAMENTO_CUBIC`.
 pub const PORTAMENTO_CUBIC: i64 = 1;
+#[allow(dead_code)]
 /// `PORTAMENTO_TRANSIENT`.
 pub const PORTAMENTO_TRANSIENT: i64 = 2;
 /// `PORTAMENTO_SINE`.
 pub const PORTAMENTO_SINE: i64 = 3;
+#[allow(dead_code)]
 /// `PORTAMENTO_FREE`.
 pub const PORTAMENTO_FREE: i64 = 4;
+#[allow(dead_code)]
 /// `PORTAMENTO_DEFAULT`.
 pub const PORTAMENTO_DEFAULT: i64 = 5;
+#[allow(dead_code)]
 /// `PORTAMENTO_CUBIC_ORNAMENT_2A`.
 pub const PORTAMENTO_CUBIC_ORNAMENT_2A: i64 = 6;
+#[allow(dead_code)]
 /// `PORTAMENTO_CUBIC_ORNAMENT_2B`.
 pub const PORTAMENTO_CUBIC_ORNAMENT_2B: i64 = 7;
 

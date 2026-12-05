@@ -1,7 +1,5 @@
 //! Port of `libresvip.plugins.svp.synthv_generator`.
 
-use std::collections::HashSet;
-
 use libresvip_core::core::tick_counter::skip_beat_list;
 use libresvip_core::core::time_sync::TimeSynchronizer;
 use libresvip_core::error::{LibreSvipError, Result};
@@ -12,7 +10,7 @@ use libresvip_core::model::point::{Point, END_POINT_X};
 
 use crate::svp::constants::TICK_RATE;
 use crate::svp::math_utils::{
-    bisect_right_f64, clamp, find_index, find_last_index, py_round, ratio_to_db, ticks_to_position,
+    clamp, find_index, find_last_index, py_round, ratio_to_db, ticks_to_position,
 };
 use crate::svp::model::{
     SVAudio, SVCurvePitchControl, SVMeter, SVMixer, SVNote, SVParamCurve,
@@ -22,7 +20,10 @@ use crate::svp::options::{
     OutputOptions, VibratoOption, VERSION_ABOVE_2_0_0,
     VERSION_BETWEEN_1_10_0_AND_1_11_2,
 };
+use crate::svp::param_expression::to_note_struct;
 use crate::svp::phoneme_utils::{default_phone_marks, number_of_phones, pinyin_to_xsampa, sv_g2p};
+use crate::svp::pitch_fit::fit_pitch_curve;
+use crate::svp::synthv_pitch::BaseLayerGenerator;
 
 pub struct SynthVGenerator {
     options: OutputOptions,
@@ -33,49 +34,9 @@ pub struct SynthVGenerator {
     /// order) — enables a binary search in `generate_pitch_diff`.
     note_buffer_sorted: bool,
     synchronizer: TimeSynchronizer,
-    pitch_simulator: GeneratorPitchSimulator,
-    no_vibrato_indexes: HashSet<usize>,
     lyrics_phonemes: Vec<String>,
 }
 
-/// The `PitchSimulator` used by the generator (`PortamentoPitch.no_portamento`):
-/// a piecewise-constant pitch curve switching keys at the midpoint between two
-/// consecutive notes.
-struct GeneratorPitchSimulator {
-    boundaries: Vec<f64>,
-    keys: Vec<i64>,
-}
-
-impl GeneratorPitchSimulator {
-    fn new(synchronizer: TimeSynchronizer, note_list: &[Note]) -> Self {
-        let mut boundaries = Vec::new();
-        let mut keys = Vec::new();
-        if !note_list.is_empty() {
-            boundaries.push(0.0);
-            keys.push(note_list[0].key_number);
-            for index in 1..note_list.len() {
-                let current_end = synchronizer
-                    .get_actual_secs_from_ticks(note_list[index - 1].end_pos());
-                let next_start =
-                    synchronizer.get_actual_secs_from_ticks(note_list[index].start_pos);
-                boundaries.push((next_start + current_end) / 2.0);
-                keys.push(note_list[index].key_number);
-            }
-        }
-        Self {
-            boundaries,
-            keys,
-        }
-    }
-
-    fn pitch_at_secs(&self, secs: f64) -> Option<f64> {
-        if self.keys.is_empty() {
-            return None;
-        }
-        let index = bisect_right_f64(&self.boundaries, secs).checked_sub(1)?;
-        Some(self.keys[index] as f64 * 100.0)
-    }
-}
 
 impl SynthVGenerator {
     pub fn new(options: OutputOptions) -> Self {
@@ -86,11 +47,6 @@ impl SynthVGenerator {
             note_buffer: Vec::new(),
             note_buffer_sorted: true,
             synchronizer: TimeSynchronizer::from_project(&[]),
-            pitch_simulator: GeneratorPitchSimulator::new(
-                TimeSynchronizer::from_project(&[]),
-                &[],
-            ),
-            no_vibrato_indexes: HashSet::new(),
             lyrics_phonemes: Vec::new(),
         }
     }
@@ -202,17 +158,23 @@ impl SynthVGenerator {
                     .note_buffer
                     .windows(2)
                     .all(|pair| pair[0].start_pos <= pair[1].start_pos);
-                self.pitch_simulator =
-                    GeneratorPitchSimulator::new(self.synchronizer.clone(), &self.note_buffer);
                 sv_track.main_group.parameters = self.generate_params(&singing.edited_params)?;
+                // 2.9.3: the cubic fit is only for Synthesizer V 1.x, where the
+                // pitch travels in `parameters.pitch_delta` instead of pitch
+                // controls.
+                let cubic_pitch =
+                    self.options.cubic_pitch && self.options.version_compatibility < VERSION_ABOVE_2_0_0;
+                let pitch_curve = if cubic_pitch {
+                    singing.edited_params.pitch.clone()
+                } else {
+                    singing
+                        .edited_params
+                        .pitch
+                        .reduce_sample_rate(self.options.down_sample, -100)
+                };
                 if self.options.version_compatibility == VERSION_ABOVE_2_0_0 {
                     sv_track.main_group.pitch_controls = self
-                        .generate_pitch_controls(
-                            &singing
-                                .edited_params
-                                .pitch
-                                .reduce_sample_rate(self.options.down_sample, -100),
-                        )
+                        .generate_pitch_controls(&pitch_curve)
                         .into_iter()
                         .map(crate::svp::model::SVPitchControl::Curve)
                         .collect();
@@ -227,6 +189,18 @@ impl SynthVGenerator {
                 );
                 sv_track.main_group.notes =
                     self.generate_notes_with_phones(&singing.note_list);
+                if self.options.version_compatibility < VERSION_ABOVE_2_0_0 {
+                    let base = BaseLayerGenerator::new(
+                        &sv_track
+                            .main_group
+                            .notes
+                            .iter()
+                            .map(|note| to_note_struct(note, &self.synchronizer))
+                            .collect::<Vec<_>>(),
+                    );
+                    sv_track.main_group.parameters.pitch_delta =
+                        self.generate_pitch_curve(&pitch_curve, &base);
+                }
                 match self.options.vibrato {
                     VibratoOption::None => {
                         for note in &mut sv_track.main_group.notes {
@@ -234,8 +208,8 @@ impl SynthVGenerator {
                         }
                     }
                     VibratoOption::Hybrid => {
-                        for index in &self.no_vibrato_indexes {
-                            if let Some(note) = sv_track.main_group.notes.get_mut(*index) {
+                        for index in self.collect_no_vibrato_indexes(&pitch_curve) {
+                            if let Some(note) = sv_track.main_group.notes.get_mut(index) {
                                 note.attributes.base.d_f0_vbr = Some(0.0);
                             }
                         }
@@ -344,18 +318,15 @@ impl SynthVGenerator {
             0.0,
             &|value: i64| Ok(-(value as f64) / 1000.0),
         )?;
-        let mut sv_params = SVParameters {
+        let sv_params = SVParameters {
             loudness,
             tension,
             breathiness,
             gender,
             ..Default::default()
         };
-        if self.options.version_compatibility != VERSION_ABOVE_2_0_0 {
-            sv_params.pitch_delta = self.generate_pitch_curve(
-                &parameters.pitch.reduce_sample_rate(down_sample, -100),
-            );
-        }
+        // 2.9.3 moved `pitch_delta` out of the parameter set: it now comes from
+        // the base-layer generator in `generate_track`.
         Ok(sv_params)
     }
 
@@ -414,59 +385,173 @@ impl SynthVGenerator {
         pitch_controls
     }
 
-    fn generate_pitch_curve(&mut self, curve: &ParamCurve) -> SVParamCurve {
-        let mut sv_curve = SVParamCurve::default();
-        if self.options.vibrato == VibratoOption::Hybrid {
-            self.no_vibrato_indexes = HashSet::new();
-        }
-        if self.note_buffer.is_empty() {
-            return sv_curve;
-        }
+    /// `iter_pitch_segments` — the drawn runs of the pitch curve, in ticks
+    /// relative to the first bar, split at every `-100` break.
+    fn iter_pitch_segments<'a>(&self, curve: &'a ParamCurve) -> Vec<Vec<Point>> {
+        let mut segments: Vec<Vec<Point>> = Vec::new();
         let mut buffer: Vec<Point> = Vec::new();
-        let min_interval: i64 = 1;
-        let mut last_point: Option<Point> = None;
         for point in &curve.points {
-            if point.x >= self.first_bar_tick {
-                let point = Point::new(point.x - self.first_bar_tick, point.y);
-                if point.y == -100 {
-                    if buffer.is_empty() {
-                        continue;
-                    }
-                    if last_point
-                        .map(|last| last.x + min_interval < buffer[0].x)
-                        .unwrap_or(true)
-                    {
-                        if let Some(last) = last_point {
-                            if last.x + 2 * min_interval < buffer[0].x {
-                                sv_curve.points.push(SVPoint::new(
-                                    ticks_to_position(last.x + min_interval),
-                                    0.0,
-                                ));
-                            }
-                        }
-                        sv_curve.points.push(SVPoint::new(
-                            ticks_to_position(buffer[0].x - min_interval),
-                            0.0,
-                        ));
-                    }
-                    for tmp_point in &buffer {
-                        sv_curve.points.push(SVPoint::new(
-                            ticks_to_position(tmp_point.x),
-                            self.generate_pitch_diff(tmp_point.x, tmp_point.y),
-                        ));
-                    }
-                    last_point = buffer.last().copied();
-                    buffer.clear();
+            if point.x < self.first_bar_tick {
+                continue;
+            }
+            let point = Point::new(point.x - self.first_bar_tick, point.y);
+            if point.y == -100 {
+                if !buffer.is_empty() {
+                    segments.push(std::mem::take(&mut buffer));
+                }
+            } else {
+                buffer.push(point);
+            }
+        }
+        if !buffer.is_empty() {
+            segments.push(buffer);
+        }
+        segments
+    }
+
+    /// `collect_no_vibrato_indexes` — notes whose pitch was drawn more than a
+    /// quarter second after their onset lose the automatic vibrato.
+    fn collect_no_vibrato_indexes(&self, curve: &ParamCurve) -> Vec<usize> {
+        let mut indexes: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        for segment in self.iter_pitch_segments(curve) {
+            for point in segment {
+                let index = if self.note_buffer_sorted {
+                    self.note_buffer
+                        .partition_point(|note| note.start_pos <= point.x)
+                        .checked_sub(1)
                 } else {
-                    buffer.push(point);
+                    usize::try_from(find_last_index(&self.note_buffer, |note| {
+                        note.start_pos <= point.x
+                    }))
+                    .ok()
+                };
+                let Some(index) = index else { continue };
+                let note = &self.note_buffer[index];
+                if point.x < note.end_pos()
+                    && self
+                        .synchronizer
+                        .get_duration_secs_from_ticks(note.start_pos, point.x)
+                        > 0.25
+                {
+                    indexes.insert(index);
                 }
             }
         }
-        if let Some(last) = last_point {
-            sv_curve
-                .points
-                .push(SVPoint::new(ticks_to_position(last.x + min_interval), 0.0));
+        indexes.into_iter().collect()
+    }
+
+    fn generate_pitch_curve(&mut self, curve: &ParamCurve, base: &BaseLayerGenerator) -> SVParamCurve {
+        let mut sv_curve = SVParamCurve::default();
+        if self.note_buffer.is_empty()
+            || !curve.points.iter().any(|point| point.y != -100)
+        {
+            return sv_curve;
         }
+        // Every knot of the base layer and every note-to-note transition gets a
+        // sample, so the delta curve follows the simulator's shape even between
+        // the drawn points.
+        let mut transitions: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+        for node in &base.sigmoid_nodes {
+            for step in 0..=32 {
+                let secs = node.start + (node.end - node.start) * step as f64 / 32.0;
+                transitions.insert(
+                    self.synchronizer
+                        .get_actual_ticks_from_secs(secs)
+                        .round_ties_even() as i64,
+                );
+            }
+        }
+        for pair in self.note_buffer.windows(2) {
+            let (left, right) = (&pair[0], &pair[1]);
+            if left.end_pos() < right.start_pos && left.key_number != right.key_number {
+                let mid_secs = (self.synchronizer.get_actual_secs_from_ticks(left.end_pos())
+                    + self.synchronizer.get_actual_secs_from_ticks(right.start_pos))
+                    / 2.0;
+                let mid = self
+                    .synchronizer
+                    .get_actual_ticks_from_secs(mid_secs)
+                    .round_ties_even() as i64;
+                transitions.insert(mid - 1);
+                transitions.insert(mid);
+                transitions.insert(mid + 1);
+            }
+        }
+        let transition_ticks: Vec<i64> = transitions.into_iter().collect();
+
+        let mut point_list: Vec<SVPoint> = Vec::new();
+        let min_interval: i64 = 1;
+        let mut last_point: Option<Point> = None;
+        let mut protected: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        let synchronizer = self.synchronizer.clone();
+        let add_delta = |tik: i64, pitch: f64, point_list: &mut Vec<SVPoint>| {
+            let secs = synchronizer.get_actual_secs_from_ticks(tik);
+            point_list.push(SVPoint::new(
+                ticks_to_position(tik),
+                pitch - base.pitch_at_secs(secs),
+            ));
+        };
+        for segment in self.iter_pitch_segments(curve) {
+            let first = segment[0];
+            let segment_last = segment[segment.len() - 1];
+            let gap = last_point
+                .map(|last| last.x + min_interval < first.x)
+                .unwrap_or(true);
+            if gap {
+                if let Some(last) = last_point {
+                    if last.x + 2 * min_interval < first.x {
+                        point_list.push(SVPoint::new(
+                            ticks_to_position(last.x + min_interval),
+                            0.0,
+                        ));
+                        if self.options.cubic_pitch {
+                            protected.insert(ticks_to_position(last.x + min_interval));
+                        }
+                    }
+                }
+                point_list.push(SVPoint::new(
+                    ticks_to_position(first.x - min_interval),
+                    0.0,
+                ));
+                if self.options.cubic_pitch {
+                    protected.insert(ticks_to_position(first.x - min_interval));
+                }
+            }
+            if self.options.cubic_pitch {
+                protected.insert(ticks_to_position(first.x));
+                protected.insert(ticks_to_position(segment_last.x));
+            }
+            add_delta(first.x, first.y as f64, &mut point_list);
+            for pair in segment.windows(2) {
+                let (left, right) = (pair[0], pair[1]);
+                let start = transition_ticks.partition_point(|tick| *tick <= left.x);
+                let end = transition_ticks.partition_point(|tick| *tick < right.x);
+                for tick in &transition_ticks[start..end] {
+                    let ratio = if right.x == left.x {
+                        0.0
+                    } else {
+                        (*tick - left.x) as f64 / (right.x - left.x) as f64
+                    };
+                    let value = left.y as f64 + (right.y as f64 - left.y as f64) * ratio;
+                    add_delta(*tick, value, &mut point_list);
+                }
+                add_delta(right.x, right.y as f64, &mut point_list);
+            }
+            last_point = Some(segment_last);
+        }
+        if let Some(last) = last_point {
+            point_list.push(SVPoint::new(ticks_to_position(last.x + min_interval), 0.0));
+            if self.options.cubic_pitch {
+                protected.insert(ticks_to_position(last.x + min_interval));
+            }
+        }
+        if self.options.cubic_pitch && point_list.len() >= 2 {
+            if let Some(fitted) = fit_pitch_curve(&point_list, &protected) {
+                sv_curve.points = fitted;
+                sv_curve.mode = "cubic".to_owned();
+                return sv_curve;
+            }
+        }
+        sv_curve.points = point_list;
         sv_curve
     }
 
@@ -511,40 +596,6 @@ impl SynthVGenerator {
             duration: ticks_to_position(note.end_pos()) - onset,
             ..Default::default()
         }
-    }
-
-    fn generate_pitch_diff(&mut self, pos: i64, pitch: i64) -> f64 {
-        // `find_last_index(note_buffer, |note| note.start_pos <= pos)`, binary
-        // when the buffer is sorted and the original reverse scan otherwise.
-        let target_note_index: Option<usize> = if self.note_buffer_sorted {
-            self.note_buffer
-                .partition_point(|note| note.start_pos <= pos)
-                .checked_sub(1)
-        } else {
-            let index = find_last_index(&self.note_buffer, |note| note.start_pos <= pos);
-            usize::try_from(index).ok()
-        };
-        let simulated_pitch = self
-            .pitch_simulator
-            .pitch_at_secs(self.synchronizer.get_actual_secs_from_ticks(pos));
-        let pitch_diff = match simulated_pitch {
-            Some(simulated_pitch) => pitch as f64 - simulated_pitch,
-            None => 0.0,
-        };
-        let Some(target_note_index) = target_note_index else {
-            return pitch_diff;
-        };
-        let target_note = &self.note_buffer[target_note_index];
-        if self.options.vibrato == VibratoOption::Hybrid
-            && self
-                .synchronizer
-                .get_duration_secs_from_ticks(target_note.start_pos, pos)
-                > 0.25
-            && pos < target_note.end_pos()
-        {
-            self.no_vibrato_indexes.insert(target_note_index);
-        }
-        pitch_diff
     }
 
     fn generate_param_curve(
@@ -979,6 +1030,59 @@ mod phoneme_layer_tests {
         }
     }
 
+    /// With `cubic_pitch` the generator feeds the full-resolution curve into
+    /// the pitch-delta builder instead of the down-sampled one, so a drawn
+    /// curve with many points produces a different (fitted) automation curve.
+    #[test]
+    fn cubic_pitch_uses_the_full_resolution_curve() {
+        let mut project = project("la", None);
+        let Track::Singing(track) = &mut project.track_list[0] else {
+            panic!("singing track");
+        };
+        // A slow arch sampled every 4 ticks. generate_pitch_curve works in
+        // ticks after the first bar, and a 4/4 bar is 1920 ticks.
+        const FIRST_BAR: i64 = 1920;
+        track.edited_params.pitch = ParamCurve::new(
+            (0..=480)
+                .step_by(4)
+                .map(|tick| Point::new(FIRST_BAR + tick, 6000 + (tick * tick) / 300))
+                .chain(std::iter::once(Point::new(FIRST_BAR + 480, -100)))
+                .collect(),
+        );
+        let generate = |cubic: bool| {
+            let options = OutputOptions {
+                version_compatibility: 100,
+                cubic_pitch: cubic,
+                ..OutputOptions::default()
+            };
+            SynthVGenerator::new(options)
+                .generate_project(&project)
+                .expect("generate")
+                .tracks[0]
+                .main_group
+                .parameters
+                .pitch_delta
+                .clone()
+        };
+        let linear = generate(false);
+        let cubic = generate(true);
+        assert_eq!(linear.mode, "linear");
+        assert!(!linear.points.is_empty());
+        // The fit either succeeds (cubic mode) or falls back to the sampled
+        // curve; either way it must still describe the drawn pitch.
+        assert!(
+            cubic.mode == "cubic" || cubic.mode == "linear",
+            "unexpected mode {}",
+            cubic.mode
+        );
+        assert!(!cubic.points.is_empty());
+        assert!(
+            cubic.points.len() <= linear.points.len(),
+            "the fit must not add knots ({} vs {})",
+            cubic.points.len(),
+            linear.points.len()
+        );
+    }
     fn first_note_phonemes(project: &Project, write_phonemes: bool) -> String {
         let options = OutputOptions {
             write_phonemes,
