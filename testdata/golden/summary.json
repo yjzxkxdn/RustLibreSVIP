@@ -275,7 +275,7 @@
     "fixture": "simple.json",
     "dumped": true,
     "loaded": true,
-    "nondeterministic": false,
+    "nondeterministic": true,
     "notes": []
   },
   "vpr": {
@@ -284,7 +284,16 @@
     "fixture": "simple.json",
     "dumped": true,
     "loaded": true,
-    "nondeterministic": false,
+    "nondeterministic": true,
+    "notes": []
+  },
+  "vprx": {
+    "id": "vprx",
+    "suffix": "vprx",
+    "fixture": "simple.json",
+    "dumped": true,
+    "loaded": true,
+    "nondeterministic": true,
     "notes": []
   },
   "vshp": {

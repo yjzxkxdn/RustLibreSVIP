@@ -5,8 +5,5 @@
   "dumped": true,
   "loaded": true,
   "nondeterministic": false,
-  "notes": [],
-  "deviations": [
-    "MIDI key 0 (C-1) yields a real pitch: the reference's `if value:` treated the 0 value as 'no pitch'"
-  ]
+  "notes": []
 }

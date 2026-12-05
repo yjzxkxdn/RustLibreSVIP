@@ -136,25 +136,58 @@ impl MutaGenerator {
     }
 
     /// `generate_pitch`.
+    ///
+    /// LibreSVIP 2.9.3 skips the synthetic boundary points and keeps one value
+    /// per resulting time (the last one wins, at the position it first
+    /// appeared), because Muta cannot store two points on the same tick.
     fn generate_pitch(pitch: &ParamCurve, first_bar_length: i64) -> Vec<MutaPoint> {
-        pitch
-            .points
-            .iter()
-            .map(|point| MutaPoint {
-                time: (point.x - 2 * first_bar_length).max(-1) as i32,
-                value: if point.y < 0 {
-                    12900
-                } else {
-                    (point.y - 1200) as i32
-                },
+        use libresvip_core::model::point::{END_POINT_X, START_POINT_X};
+        use std::collections::HashMap;
+
+        let mut sorted: Vec<&libresvip_core::model::point::Point> = pitch.points.iter().collect();
+        sorted.sort_by_key(|point| point.x);
+
+        let mut order: Vec<i32> = Vec::new();
+        let mut values: HashMap<i32, i32> = HashMap::new();
+        for point in sorted {
+            if point.x == START_POINT_X || point.x == END_POINT_X {
+                continue;
+            }
+            let time = (point.x - 2 * first_bar_length).max(-1) as i32;
+            if !values.contains_key(&time) {
+                order.push(time);
+            }
+            let value = if point.y < 0 { 12900 } else { (point.y - 1200) as i32 };
+            values.insert(time, value);
+        }
+        order
+            .into_iter()
+            .map(|time| MutaPoint {
+                time,
+                value: values[&time],
             })
             .collect()
+    }
+
+    /// `drop_dangling_ties` — a `-` note continues the previous one, so with no
+    /// kept predecessor the tie has nothing to attach to and Muta drops it.
+    fn drop_dangling_ties(notes: &[Note]) -> Vec<&Note> {
+        let mut kept: Vec<&Note> = Vec::with_capacity(notes.len());
+        let mut prev_end: Option<i64> = None;
+        for note in notes {
+            if note.lyric == "-" && Some(note.start_pos) != prev_end {
+                continue;
+            }
+            kept.push(note);
+            prev_end = Some(note.end_pos());
+        }
+        kept
     }
 
     /// `generate_notes`.
     fn generate_notes(notes: &[Note], first_bar_length: i64) -> Result<Vec<MutaNote>> {
         let mut result = Vec::with_capacity(notes.len());
-        for note in notes {
+        for note in Self::drop_dangling_ties(notes) {
             let characters: Vec<char> = note.lyric.chars().collect();
             if characters.len() > 8 {
                 return Err(LibreSvipError::msg("lyric is too long for a Muta note"));

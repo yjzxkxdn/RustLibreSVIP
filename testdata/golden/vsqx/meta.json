@@ -5,8 +5,5 @@
   "dumped": true,
   "loaded": true,
   "nondeterministic": false,
-  "notes": [],
-  "deviations": [
-    "MIDI key 0 (C-1) yields a real pitch in the pitch simulator (same Python truthiness bug)"
-  ]
+  "notes": []
 }

@@ -134,6 +134,7 @@ impl BinarySvipParser {
             lyric: cleanse_text(note.string("lyric")?),
             pronunciation: None,
             edited_phones: None,
+            even_syllable_duration: None,
             vibrato: None,
         };
         // `pronouncing` is null for notes that never got a phoneme; the Python

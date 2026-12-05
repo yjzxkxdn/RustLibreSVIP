@@ -37,6 +37,7 @@
           "Lyric": "la",
           "Pronunciation": "la",
           "EditedPhones": null,
+          "EvenSyllableDuration": null,
           "Vibrato": null
         },
         {
@@ -47,6 +48,7 @@
           "Lyric": "li",
           "Pronunciation": "li",
           "EditedPhones": null,
+          "EvenSyllableDuration": null,
           "Vibrato": null
         },
         {
@@ -57,6 +59,7 @@
           "Lyric": "lu",
           "Pronunciation": "lu",
           "EditedPhones": null,
+          "EvenSyllableDuration": null,
           "Vibrato": null
         }
       ],
@@ -72,19 +75,11 @@
               -100
             ],
             [
-              3839,
-              -100
-            ],
-            [
-              3839,
-              -100
-            ],
-            [
               1073741823,
               -100
             ]
           ],
-          "TotalPointsCount": 5
+          "TotalPointsCount": 3
         },
         "Volume": {
           "PointList": [],

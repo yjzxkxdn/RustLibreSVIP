@@ -16,7 +16,7 @@
   <Sequence Id="">
     <Scene Id="">
       <Units>
-        <Unit Version="1.0" Id="" Group="bc5f30e7-d062-4b5e-88a5-75929d25a075" StartTime="00:00:00" Duration="00:00:01.250" Category="SingerSong" CastId="A" Language="Japanese">
+        <Unit Version="1.0" Id="" Group="d5455ed2-e656-427f-a814-62234ebdb2f0" StartTime="00:00:00" Duration="00:00:01.250" Category="SingerSong" CastId="A" Language="Japanese">
           <Song Version="1.02">
             <Tempo>
               <Sound Clock="0" Tempo="120.0"/>
@@ -40,7 +40,7 @@
         </Unit>
       </Units>
       <Groups>
-        <Group Version="1.0" Id="bc5f30e7-d062-4b5e-88a5-75929d25a075" Category="SingerSong" Name="Track 1" IsSolo="false" IsMuted="false" CastId="A" Language="Japanese"/>
+        <Group Version="1.0" Id="d5455ed2-e656-427f-a814-62234ebdb2f0" Category="SingerSong" Name="Track 1" IsSolo="false" IsMuted="false" CastId="A" Language="Japanese"/>
       </Groups>
       <SoundSetting Rhythm="4/4" Tempo="120.0"/>
     </Scene>

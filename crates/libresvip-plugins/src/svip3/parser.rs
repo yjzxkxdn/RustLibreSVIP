@@ -168,6 +168,7 @@ impl<'a> Svip3Parser<'a> {
             pronunciation: parse_pronunciation(svip3_note),
             head_tag: parse_head_tag(svip3_note),
             edited_phones: self.parse_edited_phones(svip3_note),
+            even_syllable_duration: None,
             vibrato: None,
         }
     }

@@ -1361,6 +1361,14 @@ impl SVGroup {
             .map(|note| note.add_offset(offset))
             .collect();
         group.parameters = self.parameters.add_offset(offset);
+        // LibreSVIP 2.9.3: pitch controls move with the group too, otherwise a
+        // merged or shifted track keeps its curves on the old timeline.
+        for control in &mut group.pitch_controls {
+            match control {
+                SVPitchControl::Point(control) => control.pos += offset,
+                SVPitchControl::Curve(control) => control.pos += offset,
+            }
+        }
         group
     }
 
@@ -1371,6 +1379,12 @@ impl SVGroup {
             .iter()
             .map(|note| note.xor_pitch(pitch_offset))
             .collect();
+        for control in &mut group.pitch_controls {
+            match control {
+                SVPitchControl::Point(control) => control.pitch += pitch_offset as f64,
+                SVPitchControl::Curve(control) => control.pitch += pitch_offset as f64,
+            }
+        }
         group
     }
 }

@@ -30,8 +30,9 @@
           "KeyNumber": 60,
           "HeadTag": null,
           "Lyric": "la",
-          "Pronunciation": "la",
+          "Pronunciation": null,
           "EditedPhones": null,
+          "EvenSyllableDuration": null,
           "Vibrato": null
         },
         {
@@ -40,8 +41,9 @@
           "KeyNumber": 62,
           "HeadTag": null,
           "Lyric": "li",
-          "Pronunciation": "li",
+          "Pronunciation": null,
           "EditedPhones": null,
+          "EvenSyllableDuration": null,
           "Vibrato": null
         },
         {
@@ -50,8 +52,9 @@
           "KeyNumber": 64,
           "HeadTag": null,
           "Lyric": "lu",
-          "Pronunciation": "lu",
+          "Pronunciation": null,
           "EditedPhones": null,
+          "EvenSyllableDuration": null,
           "Vibrato": null
         }
       ],

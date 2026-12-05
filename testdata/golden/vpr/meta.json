@@ -5,10 +5,5 @@
   "dumped": true,
   "loaded": true,
   "nondeterministic": true,
-  "notes": [
-    "ZIP DOS timestamp comes from the wall clock (2 s granularity); Python dumps differ across runs."
-  ],
-  "deviations": [
-    "MIDI key 0 (C-1) yields a real pitch in the pitch simulator (same Python truthiness bug)"
-  ]
+  "notes": []
 }

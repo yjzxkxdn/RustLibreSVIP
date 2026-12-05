@@ -12,6 +12,15 @@ pub const SAMPLE_INTERVAL: i64 = 5;
 pub const PITCH_BREAK_VALUE: i64 = -100;
 pub const PITCH_MIN: f64 = 0.0;
 pub const PITCH_MAX: f64 = 12800.0;
+/// DSPX stores parameter values on a 0..8064000 scale, not in cents.
+pub const PARAM_VALUE_SCALE: f64 = 8_064_000.0;
+
+/// `_clamp_stored_value` — DiffScope clamps each decoded sample or anchor
+/// before interpolation.
+#[inline]
+fn clamp_stored_value(value: i64) -> i64 {
+    value.clamp(0, PARAM_VALUE_SCALE as i64)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PitchImportMode {
@@ -80,15 +89,15 @@ fn free_curve_value(
     }
     let left_index = relative.div_euclid(step);
     let remainder = relative.rem_euclid(step);
+    let left = clamp_stored_value(*values.get(left_index as usize)?);
     if remainder == 0 {
-        return values.get(left_index as usize).map(|value| *value as f64);
+        return Some(left as f64);
     }
     let right_index = left_index + 1;
     if right_index as usize >= values.len() {
         return None;
     }
-    let left = values[left_index as usize];
-    let right = values[right_index as usize];
+    let right = clamp_stored_value(values[right_index as usize]);
     let ratio = remainder as f64 / step as f64;
     Some(left as f64 + (right - left) as f64 * ratio)
 }
@@ -142,7 +151,7 @@ fn absolute_nodes(curve: &ParamCurve, force_last_none: bool) -> Vec<AbsoluteAnch
         .iter()
         .map(|node: &AnchorNode| AbsoluteAnchorNode {
             x: start + node.x,
-            y: node.y,
+            y: clamp_stored_value(node.y),
             interp_none: node.interp == "none",
             interp_linear: node.interp == "linear",
         })
@@ -188,12 +197,12 @@ fn fritsch_butland(
 fn hermite_value(nodes: &[AbsoluteAnchorNode], left_index: usize, position: i64) -> f64 {
     let left = nodes[left_index];
     let right = nodes[left_index + 1];
-    let left_slope = if left_index > 0 {
+    let left_slope = if left_index > 0 && !nodes[left_index - 1].interp_none {
         fritsch_butland(nodes[left_index - 1], left, right)
     } else {
         secant(left, right)
     };
-    let right_slope = if left_index + 2 < nodes.len() {
+    let right_slope = if left_index + 2 < nodes.len() && !right.interp_none {
         fritsch_butland(left, right, nodes[left_index + 2])
     } else {
         secant(left, right)
@@ -323,11 +332,15 @@ impl ResolvedParam {
             source = self.original.evaluate(position);
         }
         let source = source?;
+        let mut normalized = source / PARAM_VALUE_SCALE;
         let mut transform = self.transform_anchor.evaluate(position);
         if transform.is_none() {
             transform = self.transform_free.evaluate(position);
         }
-        Some(source * (transform.map_or(1.0, |value| value / 1000.0)))
+        if let Some(transform) = transform {
+            normalized *= 2.0 * transform / PARAM_VALUE_SCALE;
+        }
+        Some(clamp(normalized, 0.0, 1.0) * PITCH_MAX)
     }
 }
 
@@ -430,15 +443,19 @@ fn linear_value(points: &[Point], point_positions: &[i64], position: i64) -> Opt
     Some(left.y as f64 + (right.y - left.y) as f64 * ratio)
 }
 
+/// `_pitch_cents_to_stored` — cents into DSPX's 0..8064000 scale.
+fn pitch_cents_to_stored(value: f64) -> i64 {
+    py_round(clamp(value, PITCH_MIN, PITCH_MAX) * PARAM_VALUE_SCALE / PITCH_MAX)
+}
+
 pub fn export_pitch_param(curve: &LibreParamCurve, coordinate_offset: i64) -> Option<Param> {
     let mut free_curves: Vec<ParamCurve> = Vec::new();
     for segment in split_internal_curve(&curve.points) {
-        let points = deduplicate_points(segment.iter().map(|point| {
-            Point::new(
-                point.x - coordinate_offset,
-                py_round(clamp(point.y as f64, PITCH_MIN, PITCH_MAX)),
-            )
-        }));
+        let points = deduplicate_points(
+            segment
+                .iter()
+                .map(|point| Point::new(point.x - coordinate_offset, point.y)),
+        );
         if points.is_empty() {
             continue;
         }
@@ -447,14 +464,14 @@ pub fn export_pitch_param(curve: &LibreParamCurve, coordinate_offset: i64) -> Op
         let sampled_values: Vec<(i64, i64)>;
         if start > end {
             let sample_position = round_to_interval(points[0].x);
-            sampled_values = vec![(sample_position, points[0].y)];
+            sampled_values = vec![(sample_position, pitch_cents_to_stored(points[0].y as f64))];
         } else {
             let point_positions: Vec<i64> = points.iter().map(|point| point.x).collect();
             let mut values = Vec::new();
             let mut position = start;
             while position <= end {
                 if let Some(value) = linear_value(&points, &point_positions, position) {
-                    values.push((position, py_round(clamp(value, PITCH_MIN, PITCH_MAX))));
+                    values.push((position, pitch_cents_to_stored(value)));
                 }
                 position += SAMPLE_INTERVAL;
             }

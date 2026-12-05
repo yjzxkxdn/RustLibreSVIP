@@ -450,6 +450,10 @@ pub struct Note {
     pub pronunciation: Option<String>,
     #[serde(rename = "EditedPhones", alias = "edited_phones")]
     pub edited_phones: Option<Phones>,
+    /// OpenSVIP 1.1: whether the renderer should spread the syllable evenly.
+    /// Added upstream in LibreSVIP 2.9.3.
+    #[serde(rename = "EvenSyllableDuration", alias = "even_syllable_duration")]
+    pub even_syllable_duration: Option<bool>,
     #[serde(rename = "Vibrato", alias = "vibrato")]
     pub vibrato: Option<VibratoParam>,
     /// Extension slot for per-note attributes the v1 hub model has no field
@@ -470,6 +474,7 @@ impl Default for Note {
             lyric: String::new(),
             pronunciation: None,
             edited_phones: None,
+            even_syllable_duration: None,
             vibrato: None,
             attrs: std::collections::BTreeMap::new(),
         }

@@ -32,6 +32,7 @@
           "Lyric": "la",
           "Pronunciation": null,
           "EditedPhones": null,
+          "EvenSyllableDuration": null,
           "Vibrato": null
         },
         {
@@ -42,6 +43,7 @@
           "Lyric": "li",
           "Pronunciation": null,
           "EditedPhones": null,
+          "EvenSyllableDuration": null,
           "Vibrato": null
         },
         {
@@ -52,6 +54,7 @@
           "Lyric": "lu",
           "Pronunciation": null,
           "EditedPhones": null,
+          "EvenSyllableDuration": null,
           "Vibrato": null
         }
       ],
@@ -1066,7 +1069,7 @@
       "Volume": 1.0,
       "Pan": 0.0,
       "Type": "Instrumental",
-      "AudioFilePath": "E:\\RUST_LIBRESVIP\\RustLibreSVIP\\testdata\\golden\\s5p\\audio.wav",
+      "AudioFilePath": "E:\\RUST_LIBRESVIP\\release-main\\testdata\\golden-293\\s5p\\audio.wav",
       "Offset": 0
     }
   ]

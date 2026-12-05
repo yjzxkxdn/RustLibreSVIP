@@ -418,13 +418,26 @@ mod tests {
 
     #[test]
     fn scratch_files_are_not_left_behind() {
-        let before = std::fs::read_dir(std::env::temp_dir())
-            .map(|entries| entries.count())
-            .unwrap_or(0);
+        // Count only this crate's staged files. Counting every entry in the
+        // shared temp directory is racy: any other process writing there between
+        // the two reads (the parallel test binaries do) fails the assertion.
+        let staged = || {
+            std::fs::read_dir(std::env::temp_dir())
+                .map(|entries| {
+                    entries
+                        .filter_map(Result::ok)
+                        .filter(|entry| {
+                            entry
+                                .file_name()
+                                .to_string_lossy()
+                                .starts_with("rustlibresvip-")
+                        })
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        let before = staged();
         let _ = convert_bytes(&simple_project(), "json", "ust", None, None).expect("convert");
-        let after = std::fs::read_dir(std::env::temp_dir())
-            .map(|entries| entries.count())
-            .unwrap_or(0);
-        assert_eq!(before, after, "a staged file was left in the temp directory");
+        assert_eq!(before, staged(), "a staged file was left in the temp directory");
     }
 }

@@ -37,6 +37,7 @@
           "Lyric": "la",
           "Pronunciation": null,
           "EditedPhones": null,
+          "EvenSyllableDuration": null,
           "Vibrato": null
         },
         {
@@ -47,6 +48,7 @@
           "Lyric": "li",
           "Pronunciation": "li",
           "EditedPhones": null,
+          "EvenSyllableDuration": null,
           "Vibrato": null
         },
         {
@@ -57,6 +59,7 @@
           "Lyric": "lu",
           "Pronunciation": null,
           "EditedPhones": null,
+          "EvenSyllableDuration": null,
           "Vibrato": null
         }
       ],
