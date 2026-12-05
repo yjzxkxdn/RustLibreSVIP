@@ -15,7 +15,13 @@ fn default_velocity() -> i64 {
     1
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// `VoxFactoryVibratoParam` — the fade defaults follow the app's own note
+/// template (`mc` in its bundle), which is 0.2 rather than 0.
+fn default_vibrato_fade() -> f64 {
+    0.2
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoxVibratoParam {
     pub start: f64,
@@ -23,10 +29,23 @@ pub struct VoxVibratoParam {
     #[serde(default = "default_frequency")]
     pub frequency: f64,
     pub amplitude: f64,
-    #[serde(rename = "fadeIn", alias = "fade_in")]
+    #[serde(rename = "fadeIn", alias = "fade_in", default = "default_vibrato_fade")]
     pub fade_in: f64,
-    #[serde(rename = "fadeOut", alias = "fade_out")]
+    #[serde(rename = "fadeOut", alias = "fade_out", default = "default_vibrato_fade")]
     pub fade_out: f64,
+}
+
+impl Default for VoxVibratoParam {
+    fn default() -> Self {
+        Self {
+            start: 0.0,
+            phase: 0.0,
+            frequency: default_frequency(),
+            amplitude: 0.0,
+            fade_in: default_vibrato_fade(),
+            fade_out: default_vibrato_fade(),
+        }
+    }
 }
 
 fn default_frequency() -> f64 {
@@ -40,11 +59,51 @@ pub struct VoxGrowlParam {
     pub duration: f64,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// `VoxFactoryCorrectionParam` — `modulation` defaults to the app's 1, not 0.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoxCorrectionParam {
     pub modulation: f64,
     pub center: f64,
+}
+
+impl Default for VoxCorrectionParam {
+    fn default() -> Self {
+        Self {
+            modulation: 1.0,
+            center: 0.0,
+        }
+    }
+}
+
+/// `VoxFactoryPitchPoint` — a drawn pitch point, in clip content quarters and
+/// absolute semitones.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VoxPitchPoint {
+    pub quarter: f64,
+    pub pitch: f64,
+    #[serde(default = "default_true")]
+    pub connected: bool,
+}
+
+impl Default for VoxPitchPoint {
+    fn default() -> Self {
+        Self {
+            quarter: 0.0,
+            pitch: 0.0,
+            connected: true,
+        }
+    }
+}
+
+/// `null` for one of the per-note processor blocks means "use the defaults",
+/// because the app dereferences them unconditionally.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -71,14 +130,34 @@ pub struct VoxNote {
     pub post_bend: Option<f64>,
     #[serde(rename = "harmonicRatio", alias = "harmonic_ratio")]
     pub harmonic_ratio: Option<f64>,
-    #[serde(rename = "pitchBends", alias = "pitch_bends")]
+    /// Only read from projects older than VOX Factory 0.14 and never written:
+    /// the current app keeps drawn pitch in the clip's pitch point bank, and
+    /// pydantic excludes the field from the dump.
+    #[serde(
+        rename = "pitchBends",
+        alias = "pitch_bends",
+        default,
+        skip_serializing
+    )]
     pub pitch_bends: Vec<f64>,
-    #[serde(rename = "vibratoParam", alias = "vibrato_param")]
-    pub vibrato_param: Option<VoxVibratoParam>,
-    #[serde(rename = "growlParam", alias = "growl_param")]
-    pub growl_param: Option<VoxGrowlParam>,
-    #[serde(rename = "correctionParam", alias = "correction_param")]
-    pub correction_param: Option<VoxCorrectionParam>,
+    #[serde(
+        rename = "vibratoParam",
+        alias = "vibrato_param",
+        deserialize_with = "null_as_default"
+    )]
+    pub vibrato_param: VoxVibratoParam,
+    #[serde(
+        rename = "growlParam",
+        alias = "growl_param",
+        deserialize_with = "null_as_default"
+    )]
+    pub growl_param: VoxGrowlParam,
+    #[serde(
+        rename = "correctionParam",
+        alias = "correction_param",
+        deserialize_with = "null_as_default"
+    )]
+    pub correction_param: VoxCorrectionParam,
 }
 
 impl Default for VoxNote {
@@ -98,14 +177,15 @@ impl Default for VoxNote {
             post_bend: None,
             harmonic_ratio: None,
             pitch_bends: Vec::new(),
-            vibrato_param: None,
-            growl_param: None,
-            correction_param: None,
+            vibrato_param: VoxVibratoParam::default(),
+            growl_param: VoxGrowlParam::default(),
+            correction_param: VoxCorrectionParam::default(),
         }
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// `VoxFactoryMetadata` — defaults match the app's own new-clip metadata.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoxMetadata {
     pub style: String,
@@ -116,6 +196,19 @@ pub struct VoxMetadata {
     #[serde(rename = "pitchDetection", alias = "pitch_detection")]
     pub pitch_detection: Option<String>,
     pub instrument: Option<String>,
+}
+
+impl Default for VoxMetadata {
+    fn default() -> Self {
+        Self {
+            style: "Normal.A".to_owned(),
+            accent: "en-us".to_owned(),
+            transpose: 0,
+            harmonic_ratio: 1.0,
+            pitch_detection: Some("Accurate".to_owned()),
+            instrument: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -140,14 +233,19 @@ pub struct VoxClip {
     #[serde(rename = "noteOrder", alias = "note_order")]
     pub note_order: Vec<String>,
     #[serde(rename = "pitchPointBank", alias = "pitch_point_bank")]
-    pub pitch_point_bank: IndexMap<String, serde_json::Value>,
+    pub pitch_point_bank: IndexMap<String, VoxPitchPoint>,
     #[serde(rename = "pitchPointOrder", alias = "pitch_point_order")]
     pub pitch_point_order: Vec<String>,
     #[serde(rename = "nextNoteIndex", alias = "next_note_index")]
     pub next_note_index: i64,
+    #[serde(rename = "endOfTrackTicks", alias = "end_of_track_ticks")]
+    pub end_of_track_ticks: Option<f64>,
+    #[serde(rename = "thumbnailDataKey", alias = "thumbnail_data_key")]
+    pub thumbnail_data_key: Option<String>,
     #[serde(rename = "pinnedAudioDataOrder", alias = "pinned_audio_data_order")]
     pub pinned_audio_data_order: Vec<String>,
-    pub metadata: Option<VoxMetadata>,
+    #[serde(deserialize_with = "null_as_default")]
+    pub metadata: VoxMetadata,
     #[serde(rename = "sourceAudioDataKey", alias = "source_audio_data_key")]
     pub source_audio_data_key: Option<String>,
     #[serde(rename = "processKey", alias = "process_key")]
@@ -174,8 +272,10 @@ impl Default for VoxClip {
             pitch_point_bank: IndexMap::new(),
             pitch_point_order: Vec::new(),
             next_note_index: 0,
+            end_of_track_ticks: None,
+            thumbnail_data_key: None,
             pinned_audio_data_order: Vec::new(),
-            metadata: None,
+            metadata: VoxMetadata::default(),
             source_audio_data_key: None,
             process_key: None,
             type_: "vocal".to_owned(),
@@ -248,8 +348,7 @@ pub struct VoxTrack {
     #[serde(rename = "deviceOrder", alias = "device_order")]
     pub device_order: Vec<String>,
     #[serde(rename = "devicePreset", alias = "device_preset")]
-    pub device_preset: Option<String>,
-    #[serde(rename = "audioViewProperty", alias = "audio_view_property")]
+    pub device_preset: Option<String>,    #[serde(rename = "audioViewProperty", alias = "audio_view_property")]
     pub audio_view_property: VoxAudioViewProperty,
     #[serde(rename = "type")]
     pub type_: String,
@@ -272,7 +371,7 @@ impl Default for VoxTrack {
             clip_order: Vec::new(),
             device_bank: IndexMap::new(),
             device_order: Vec::new(),
-            device_preset: None,
+            device_preset: Some("leadVocal".to_owned()),
             audio_view_property: VoxAudioViewProperty::default(),
             type_: "vocal".to_owned(),
             clip_bank: IndexMap::new(),
@@ -326,6 +425,25 @@ impl Default for VoxAudioData {
     }
 }
 
+/// `VoxFactoryMaster`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoxMaster {
+    pub volume: f64,
+    pub pan: f64,
+}
+
+impl Default for VoxMaster {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            pan: 0.0,
+        }
+    }
+}
+
+/// `VoxFactoryProject` — 0.13+ documents skip the app's legacy migration chain
+/// entirely, so every field that chain used to fill in has to be written out.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoxProject {
@@ -335,6 +453,8 @@ pub struct VoxProject {
     pub time_signature: Vec<i64>,
     #[serde(rename = "loop")]
     pub loop_: Option<Vec<f64>>,
+    #[serde(rename = "projectType", alias = "project_type")]
+    pub project_type: String,
     #[serde(rename = "projectName", alias = "project_name")]
     pub project_name: String,
     #[serde(rename = "trackBank", alias = "track_bank")]
@@ -347,6 +467,25 @@ pub struct VoxProject {
     pub selected_clip_bank: Vec<VoxSelectedClipBankItem>,
     #[serde(rename = "selectedNoteBank", alias = "selected_note_bank")]
     pub selected_note_bank: Vec<VoxSelectedNoteBankItem>,
+    #[serde(rename = "selectedPitchPointBank", alias = "selected_pitch_point_bank")]
+    pub selected_pitch_point_bank: Vec<serde_json::Value>,
+    pub master: VoxMaster,
+    #[serde(rename = "soloEnabled", alias = "solo_enabled")]
+    pub solo_enabled: bool,
+    #[serde(rename = "muteEnabled", alias = "mute_enabled")]
+    pub mute_enabled: bool,
+    #[serde(rename = "workingSoloTracks", alias = "working_solo_tracks")]
+    pub working_solo_tracks: Vec<String>,
+    #[serde(rename = "workingMuteTracks", alias = "working_mute_tracks")]
+    pub working_mute_tracks: Vec<String>,
+    #[serde(rename = "forceMonophonic", alias = "force_monophonic")]
+    pub force_monophonic: bool,
+    #[serde(rename = "refreshExpressions", alias = "refresh_expressions")]
+    pub refresh_expressions: bool,
+    #[serde(rename = "saveAllAudioDataBank", alias = "save_all_audio_data_bank")]
+    pub save_all_audio_data_bank: bool,
+    #[serde(rename = "isRomaji", alias = "is_romaji")]
+    pub is_romaji: bool,
     #[serde(rename = "audioDataBank", alias = "audio_data_bank")]
     pub audio_data_bank: IndexMap<String, VoxAudioData>,
 }
@@ -354,16 +493,27 @@ pub struct VoxProject {
 impl Default for VoxProject {
     fn default() -> Self {
         Self {
-            version: "0.12.0".to_owned(),
+            version: "0.17.0".to_owned(),
             tempo: 120.0,
             time_signature: Vec::new(),
             loop_: None,
+            project_type: "daw".to_owned(),
             project_name: "Untitled Project".to_owned(),
             track_bank: IndexMap::new(),
             track_order: Vec::new(),
             selected_track_bank: Vec::new(),
             selected_clip_bank: Vec::new(),
             selected_note_bank: Vec::new(),
+            selected_pitch_point_bank: Vec::new(),
+            master: VoxMaster::default(),
+            solo_enabled: false,
+            mute_enabled: false,
+            working_solo_tracks: Vec::new(),
+            working_mute_tracks: Vec::new(),
+            force_monophonic: false,
+            refresh_expressions: true,
+            save_all_audio_data_bank: false,
+            is_romaji: false,
             audio_data_bank: IndexMap::new(),
         }
     }

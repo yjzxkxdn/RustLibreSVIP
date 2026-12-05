@@ -9,9 +9,14 @@ use libresvip_core::model::base::{Note, ParamCurve, Params, Project, Track, TICK
 use libresvip_core::options::Options;
 
 use super::audio::audio_track_info;
-use super::model::{
-    VoxAudioData, VoxClip, VoxNote, VoxProject, VoxTrack,
-};
+use super::model::{VoxAudioData, VoxClip, VoxMaster, VoxNote, VoxPitchPoint, VoxProject, VoxTrack};
+
+/// Length of one vocal clip, in quarter notes (32 = eight bars of 4/4).
+const CLIP_LENGTH_QUARTERS: i64 = 32;
+/// Sampling interval of the drawn pitch curve, in ticks.
+const PITCH_SAMPLE_TICKS: i64 = 20;
+/// Length of the project loop region, in quarter notes.
+const DEFAULT_LOOP_LENGTH_QUARTERS: i64 = 16;
 
 pub struct VOXFactoryGenerator<'a> {
     #[allow(dead_code)]
@@ -50,7 +55,7 @@ impl<'a> VOXFactoryGenerator<'a> {
         let mut track_order: Vec<String> = track_bank.keys().cloned().collect();
         track_order.sort();
         Ok(VoxProject {
-            version: "0.12.0".to_owned(),
+            version: "0.17.0".to_owned(),
             tempo: project
                 .song_tempo_list
                 .first()
@@ -61,6 +66,8 @@ impl<'a> VOXFactoryGenerator<'a> {
                 .first()
                 .map(|signature| vec![signature.numerator, signature.denominator])
                 .unwrap_or_else(|| vec![4, 4]),
+            loop_: Some(vec![0.0, DEFAULT_LOOP_LENGTH_QUARTERS as f64]),
+            master: VoxMaster::default(),
             track_bank,
             track_order,
             audio_data_bank,
@@ -160,25 +167,46 @@ impl<'a> VOXFactoryGenerator<'a> {
         params: &Params,
     ) -> indexmap::IndexMap<String, VoxClip> {
         let mut note_bank = indexmap::IndexMap::new();
-        let mut note_order = Vec::new();
-        let max_ticks = notes.last().map(Note::end_pos).unwrap_or(0);
-        let max_quarter = max_ticks as f64 / TICKS_IN_BEAT as f64;
         for (i, note) in notes.iter().enumerate() {
-            let key = format!("{}-no{i}", self.prefix);
-            note_bank.insert(key.clone(), self.generate_note(note, params));
-            note_order.push(key);
+            note_bank.insert(format!("{}-no{i}", self.prefix), self.generate_note(note));
         }
-        let clip_count = (max_quarter / 32.0).ceil() as i64;
+        let note_keys: Vec<String> = note_bank.keys().cloned().collect();
+        let pitch_samples = self.generate_pitch_samples(&params.pitch);
+        let clip_span = CLIP_LENGTH_QUARTERS * TICKS_IN_BEAT;
+        let max_ticks = notes.iter().map(Note::end_pos).max().unwrap_or(0);
+        let clip_count = if max_ticks <= 0 {
+            0
+        } else {
+            (max_ticks + clip_span - 1) / clip_span
+        };
         let mut clip_bank = indexmap::IndexMap::new();
         for i in 0..clip_count {
+            let start_ticks = i * clip_span;
+            let end_ticks = start_ticks + clip_span;
+            let keys: Vec<String> = note_keys
+                .iter()
+                .zip(notes.iter())
+                .filter(|(_, note)| start_ticks <= note.start_pos && note.start_pos < end_ticks)
+                .map(|(key, _)| key.clone())
+                .collect();
+            let (pitch_bank, pitch_order) =
+                self.generate_pitch_points(&pitch_samples, i, start_ticks, end_ticks);
             clip_bank.insert(
                 format!("{}-cl{i}", self.prefix),
                 VoxClip {
-                    start_quarter: 32.0 * i as f64,
-                    offset_quarter: 32.0 * i as f64,
-                    length: 32.0,
-                    note_bank: note_bank.clone(),
-                    note_order: note_order.clone(),
+                    start_quarter: CLIP_LENGTH_QUARTERS as f64 * i as f64,
+                    offset_quarter: CLIP_LENGTH_QUARTERS as f64 * i as f64,
+                    length: CLIP_LENGTH_QUARTERS as f64,
+                    // A vocal clip with `useSource` plays its rendered take
+                    // instead of the notes, and an exported project has no take.
+                    use_source: false,
+                    note_bank: keys
+                        .iter()
+                        .map(|key| (key.clone(), note_bank[key].clone()))
+                        .collect(),
+                    note_order: keys,
+                    pitch_point_bank: pitch_bank,
+                    pitch_point_order: pitch_order,
                     ..Default::default()
                 },
             );
@@ -186,14 +214,17 @@ impl<'a> VOXFactoryGenerator<'a> {
         clip_bank
     }
 
-    fn generate_note(&self, note: &Note, params: &Params) -> VoxNote {
-        let note_start_time = self
-            .synchronizer
-            .as_ref()
-            .map(|synchronizer| synchronizer.get_actual_secs_from_ticks(note.start_pos))
-            .unwrap_or(0.0);
+    fn generate_note(&self, note: &Note) -> VoxNote {
+        let (time, duration) = match self.synchronizer.as_ref() {
+            Some(synchronizer) => (
+                synchronizer.get_actual_secs_from_ticks(note.start_pos),
+                synchronizer.get_duration_secs_from_ticks(note.start_pos, note.end_pos()),
+            ),
+            None => (0.0, 0.0),
+        };
         VoxNote {
-            time: note_start_time,
+            time,
+            duration,
             ticks: note.start_pos as f64,
             duration_ticks: note.length as f64,
             midi: note.key_number,
@@ -202,119 +233,70 @@ impl<'a> VOXFactoryGenerator<'a> {
                 Some(value) if !value.is_empty() => value.clone(),
                 _ => DEFAULT_PHONEME.to_owned(),
             },
-            pitch_bends: self.generate_note_pitch(note, &params.pitch),
             ..Default::default()
         }
     }
 
-    fn generate_note_pitch(&self, note: &Note, pitch: &ParamCurve) -> Vec<f64> {
-        let Some(synchronizer) = self.synchronizer.as_ref() else {
-            return Vec::new();
+    /// Drawn pitch as `(song tick, semitone, connects to the next point)`.
+    ///
+    /// The app interpolates between adjacent pitch points only while the left
+    /// one is `connected`, and a `-100` point in the internal curve marks a gap
+    /// in the drawn line, so each run ends with a point that does not connect.
+    fn generate_pitch_samples(&self, pitch: &ParamCurve) -> Vec<(i64, f64, bool)> {
+        let reduced = pitch.reduce_sample_rate(PITCH_SAMPLE_TICKS, -100);
+        let mut samples: Vec<(i64, f64, bool)> = Vec::new();
+        let mut run: Vec<(i64, f64)> = Vec::new();
+        let close = |run: &mut Vec<(i64, f64)>, samples: &mut Vec<(i64, f64, bool)>| {
+            let last = run.len().saturating_sub(1);
+            samples.extend(
+                run.iter()
+                    .enumerate()
+                    .map(|(index, (tick, value))| (*tick, *value, index < last)),
+            );
+            run.clear();
         };
-        let note_start_time = synchronizer.get_actual_secs_from_ticks(note.start_pos);
-        let note_end_time = synchronizer.get_actual_secs_from_ticks(note.end_pos());
-        let mut intervals: Vec<KeyInterval> = Vec::new();
-        let mut prev_secs: Option<f64> = None;
-        let mut prev_key: f64 = -1.0;
-        for point in &pitch.points {
-            if point.x - self.first_bar_length < note.start_pos {
-                continue;
-            } else if point.x - self.first_bar_length > note.end_pos() {
-                break;
-            }
-            if point.y == -100 {
-                prev_secs = None;
-                prev_key = 0.0;
+        for point in &reduced.points {
+            let tick = point.x - self.first_bar_length;
+            if point.y == -100 || tick < 0 {
+                if !run.is_empty() {
+                    close(&mut run, &mut samples);
+                }
             } else {
-                let secs = synchronizer
-                    .get_actual_secs_from_ticks(point.x - self.first_bar_length);
-                let key = point.y as f64 / 100.0;
-                if let Some(previous_secs) = prev_secs {
-                    intervals.push(KeyInterval {
-                        start: previous_secs,
-                        end: secs,
-                        include_start: false,
-                        include_end: true,
-                        value: IntervalValue::Linear {
-                            x0: previous_secs,
-                            y0: prev_key - note.key_number as f64,
-                            x1: secs,
-                            y1: key - note.key_number as f64,
-                        },
-                    });
-                } else {
-                    intervals.push(KeyInterval {
-                        start: secs,
-                        end: secs,
-                        include_start: true,
-                        include_end: true,
-                        value: IntervalValue::Constant(key - note.key_number as f64),
-                    });
-                }
-                prev_secs = Some(secs);
-                prev_key = key;
+                run.push((tick, point.y as f64 / 100.0));
             }
         }
-        let secs_step = 1024.0 / 44100.0;
-        let mut pitch_bends = Vec::new();
-        let mut n = 0usize;
-        loop {
-            let secs = note_start_time + n as f64 * secs_step;
-            if !(secs < note_end_time) {
-                break;
+        if !run.is_empty() {
+            close(&mut run, &mut samples);
+        }
+        samples
+    }
+
+    fn generate_pitch_points(
+        &self,
+        samples: &[(i64, f64, bool)],
+        clip_index: i64,
+        start_ticks: i64,
+        end_ticks: i64,
+    ) -> (indexmap::IndexMap<String, VoxPitchPoint>, Vec<String>) {
+        let mut pitch_bank = indexmap::IndexMap::new();
+        let mut pitch_order = Vec::new();
+        for (tick, value, connected) in samples {
+            if !(*tick >= start_ticks && *tick < end_ticks) {
+                continue;
             }
-            pitch_bends.push(interval_get(&intervals, secs).unwrap_or(0.0));
-            n += 1;
+            let key = format!("{}-pp{clip_index}-{}", self.prefix, pitch_order.len());
+            pitch_bank.insert(
+                key.clone(),
+                VoxPitchPoint {
+                    quarter: *tick as f64 / TICKS_IN_BEAT as f64,
+                    pitch: *value,
+                    connected: *connected,
+                },
+            );
+            pitch_order.push(key);
         }
-        if pitch_bends.iter().any(|value| *value != 0.0) {
-            pitch_bends
-        } else {
-            Vec::new()
-        }
+        (pitch_bank, pitch_order)
     }
-}
-
-enum IntervalValue {
-    Constant(f64),
-    Linear {
-        x0: f64,
-        y0: f64,
-        x1: f64,
-        y1: f64,
-    },
-}
-
-struct KeyInterval {
-    start: f64,
-    end: f64,
-    include_start: bool,
-    include_end: bool,
-    value: IntervalValue,
-}
-
-fn interval_get(intervals: &[KeyInterval], secs: f64) -> Option<f64> {
-    for interval in intervals.iter().rev() {
-        let after_start = if interval.include_start {
-            secs >= interval.start
-        } else {
-            secs > interval.start
-        };
-        let before_end = if interval.include_end {
-            secs <= interval.end
-        } else {
-            secs < interval.end
-        };
-        if after_start && before_end {
-            return Some(match &interval.value {
-                IntervalValue::Constant(value) => *value,
-                IntervalValue::Linear { x0, y0, x1, y1 } => {
-                    let r = (secs - x0) / (x1 - x0);
-                    y0 + (y1 - y0) * r
-                }
-            });
-        }
-    }
-    None
 }
 
 /// `secrets.token_hex(5)` — ten random hex characters.
