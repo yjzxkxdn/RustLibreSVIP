@@ -7,7 +7,9 @@ use libresvip_core::core::tick_counter::{
 };
 use libresvip_core::core::time_sync::TimeSynchronizer;
 use libresvip_core::error::Result;
-use libresvip_core::model::base::{Note, Project, SingingTrack, SongTempo, TimeSignature, Track};
+use libresvip_core::model::base::{
+    InstrumentalTrack, Note, Project, SingingTrack, SongTempo, TimeSignature, Track,
+};
 use libresvip_core::options::Options;
 
 use super::constants::{OCTAVE_OFFSET, TICK_RATE};
@@ -19,6 +21,16 @@ use super::pitch::{pitch_from_track, ParamEvent, TrackPitchData};
 pub fn parse_project(
     voisona_project: &VoiSonaMobileProject,
     options: &Options,
+) -> Result<Project> {
+    parse_project_with_audio(voisona_project, options, &[])
+}
+
+/// [`parse_project`] plus the embedded audio files found by
+/// [`super::audio::extract_audio_files`].
+pub fn parse_project_with_audio(
+    voisona_project: &VoiSonaMobileProject,
+    options: &Options,
+    audio_file_paths: &[std::path::PathBuf],
 ) -> Result<Project> {
     let mut time_signatures: Vec<TimeSignature> = Vec::new();
     let mut tempos: Vec<SongTempo> = Vec::new();
@@ -33,7 +45,26 @@ pub fn parse_project(
         }
     }
     let tempos = merge_tempos(tempos);
-    let _time_synchronizer = TimeSynchronizer::from_project(&tempos);
+    let time_synchronizer = TimeSynchronizer::from_project(&tempos);
+    if options.bool("import_instrumental_track", true) {
+        // `ModileOffset` is in milliseconds (unlike `.tssln`'s second-based
+        // `Offset`).
+        for (index, (audio, audio_path)) in voisona_project
+            .mobile_audio
+            .iter()
+            .zip(audio_file_paths.iter())
+            .enumerate()
+        {
+            tracks.push(Track::Instrumental(InstrumentalTrack {
+                title: format!("Audio {}", index + 1),
+                audio_file_path: audio_path.display().to_string(),
+                offset: time_synchronizer
+                    .get_actual_ticks_from_secs(audio.mobile_offset / 1000.0)
+                    .round_ties_even() as i64,
+                ..Default::default()
+            }));
+        }
+    }
     let time_signatures = merge_time_signatures(time_signatures);
     Ok(Project {
         time_signature_list: skip_beat_list(&time_signatures, 0),

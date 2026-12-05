@@ -7,6 +7,7 @@
 //! tree from the internal [`Project`] with [`generator`] and serialises it with
 //! [`value_tree`].
 
+pub mod audio;
 pub mod constants;
 pub mod generator;
 pub mod model;
@@ -18,7 +19,10 @@ use std::path::Path;
 
 use libresvip_core::error::{IoContext, Result};
 use libresvip_core::model::base::Project;
-use libresvip_core::options::{enable_pitch_importation, select_single_track, OptionFieldDef, Options};
+use libresvip_core::options::{
+    enable_instrumental_track_importation, enable_pitch_importation, extract_embedded_audio,
+    select_single_track, OptionFieldDef, Options,
+};
 use libresvip_core::plugin::{PluginInfo, SvsPlugin};
 
 use crate::plugin_infos;
@@ -36,9 +40,15 @@ impl SvsPlugin for TsmslnPlugin {
         plugin_infos::INFO_TSMSLN_VERSION
     }
 
-    /// `InputOptions(EnablePitchImportationMixin, BaseModel)`.
+    /// `InputOptions(EnableInstrumentalTrackImportationMixin,
+    /// EnablePitchImportationMixin, ExtractEmbededAudioMixin, BaseModel)` —
+    /// pydantic collects mixin fields in reverse MRO order.
     fn input_options(&self) -> Vec<OptionFieldDef> {
-        vec![enable_pitch_importation()]
+        vec![
+            extract_embedded_audio(),
+            enable_pitch_importation(),
+            enable_instrumental_track_importation(),
+        ]
     }
 
     /// `OutputOptions(SelectSingleTrackMixin, BaseModel)`.
@@ -50,7 +60,21 @@ impl SvsPlugin for TsmslnPlugin {
         let bytes = libresvip_core::io::read(path).at_path(path)?;
         let root = value_tree::parse(&bytes)?;
         let voisona_project = model::project_from_node(&root)?;
-        parser::parse_project(&voisona_project, options)
+        let extract_audio = options.bool("extract_audio", false);
+        let import_instrumental = options.bool("import_instrumental_track", true);
+        // The embedded audio is only materialised when someone is going to use
+        // it, but the paths are always computed so the tracks can point at them.
+        let audio_file_paths = if extract_audio || import_instrumental {
+            let audio_data: Vec<String> = voisona_project
+                .mobile_audio
+                .iter()
+                .map(|audio| audio.mobile_audio_data.clone())
+                .collect();
+            audio::extract_audio_files(path, &audio_data, extract_audio)?
+        } else {
+            Vec::new()
+        };
+        parser::parse_project_with_audio(&voisona_project, options, &audio_file_paths)
     }
 
     fn dump(&self, path: &Path, project: &Project, options: &Options) -> Result<()> {

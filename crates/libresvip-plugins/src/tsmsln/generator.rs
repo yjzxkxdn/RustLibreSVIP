@@ -1,9 +1,11 @@
 //! Port of `libresvip.plugins.tsmsln.voisona_mobile_generator`.
 
+use std::path::PathBuf;
+
 use libresvip_core::core::constants::KEY_IN_OCTAVE;
 use libresvip_core::core::time_sync::TimeSynchronizer;
 use libresvip_core::core::warning_types::{show_warning_kind, WarningKind};
-use libresvip_core::error::{LibreSvipError, Result};
+use libresvip_core::error::{IoContext, LibreSvipError, Result};
 use libresvip_core::model::base::{Note, Project, SingingTrack, SongTempo, TimeSignature, Track};
 use libresvip_core::options::Options;
 
@@ -95,7 +97,52 @@ pub fn generate_project(project: &Project, options: &Options) -> Result<Node> {
         singer.push_attr("ModileSingerData", Variant::Binary(binary));
         root.push_child(singer);
     }
+    generate_instrumental_tracks(&mut root, project, &time_synchronizer)?;
     Ok(root)
+}
+
+/// `VoiSonaMobileGenerator.generate_instrumental_track` for every
+/// [`Track::Instrumental`] in the project.
+fn generate_instrumental_tracks(
+    root: &mut Node,
+    project: &Project,
+    time_synchronizer: &TimeSynchronizer,
+) -> Result<()> {
+    for (index, track) in project.track_list.iter().enumerate() {
+        let Track::Instrumental(track) = track else {
+            continue;
+        };
+        let audio_path = PathBuf::from(&track.audio_file_path);
+        if !audio_path.exists() {
+            show_warning_kind(
+                WarningKind::FieldDropped,
+                format!(
+                    "Audio file {} of track {} does not exist",
+                    audio_path.display(),
+                    index + 1
+                ),
+            );
+            continue;
+        }
+        let flac = libresvip_core::io::read(&audio_path).at_path(&audio_path)?;
+        let mut audio = Node::new("MobileAudio");
+        // `ModileOffset` is in milliseconds (unlike `.tssln`'s second-based
+        // `Offset`). The attribute order follows the pydantic field order, and
+        // `ModileVolume` is written even at its default because the model dump
+        // only skips `None`.
+        audio.push_attr(
+            "ModileOffset",
+            Variant::Double(time_synchronizer.get_actual_secs_from_ticks(track.offset) * 1000.0),
+        );
+        audio.push_attr("ModileVolume", Variant::Double(0.0));
+        audio.push_attr("MobileMute", Variant::Bool(track.mute));
+        audio.push_attr(
+            "ModileAudioData",
+            Variant::Str(super::audio::encode_audio_data(&flac)),
+        );
+        root.push_child(audio);
+    }
+    Ok(())
 }
 
 fn push_str(node: &mut Node, name: &str, value: String) {

@@ -4,8 +4,8 @@
 use libresvip_core::error::{LibreSvipError, Result};
 
 use super::value_tree::{
-    attr_i64, attr_str, attr_string_or, required_f64, required_i64, required_string, Node,
-    Variant,
+    attr_bool, attr_f64, attr_i64, attr_str, attr_string_or, required_f64, required_i64,
+    required_string, Node, Variant,
 };
 
 /// Default `VersionOfAppFileSaved` of a mobile state information.
@@ -16,7 +16,34 @@ pub const DEFAULT_PROJECT_VERSION: &str = "1.12.1.0";
 #[derive(Clone, Debug, Default)]
 pub struct VoiSonaMobileProject {
     pub mobile_singer: Vec<VoiSonaMobileSinger>,
+    pub mobile_audio: Vec<VoiSonaMobileAudio>,
     pub version_of_app_file_saved: String,
+}
+
+/// `VoiSonaMobileAudio` — one embedded instrumental track.
+#[derive(Clone, Debug, Default)]
+pub struct VoiSonaMobileAudio {
+    /// `ModileOffset` (sic) in milliseconds, unlike `.tssln`'s second-based
+    /// `Offset`.
+    pub mobile_offset: f64,
+    pub mobile_volume: f64,
+    pub mobile_mute: Option<bool>,
+    pub mobile_audio_data: String,
+}
+
+impl VoiSonaMobileAudio {
+    fn from_node(node: &Node) -> Result<Self> {
+        Ok(Self {
+            mobile_offset: attr_f64(node, "ModileOffset").unwrap_or(0.0),
+            mobile_volume: attr_f64(node, "ModileVolume").unwrap_or(0.0),
+            mobile_mute: attr_bool(node, "MobileMute"),
+            mobile_audio_data: required_string(
+                node,
+                "ModileAudioData",
+                "VoiSonaMobileAudio",
+            )?,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -253,8 +280,7 @@ impl VoiSonaMobilePointData {
 }
 
 /// `VoiSonaMobileProject.model_validate(tree_dict["MobileSongEditor"])`.
-pub fn project_from_node(root: &Node) -> Result<VoiSonaMobileProject> {
-    if root.name != "MobileSongEditor" {
+pub fn project_from_node(root: &Node) -> Result<VoiSonaMobileProject> {    if root.name != "MobileSongEditor" {
         return Err(LibreSvipError::Validation(format!(
             "unexpected project root: {}",
             root.name
@@ -291,6 +317,11 @@ pub fn project_from_node(root: &Node) -> Result<VoiSonaMobileProject> {
         .collect::<Result<Vec<_>>>()?;
     Ok(VoiSonaMobileProject {
         mobile_singer,
+        mobile_audio: root
+            .children_named_vec("MobileAudio")
+            .into_iter()
+            .map(VoiSonaMobileAudio::from_node)
+            .collect::<Result<Vec<_>>>()?,
         version_of_app_file_saved: attr_string_or(
             root,
             "VersionOfAppFileSaved",
