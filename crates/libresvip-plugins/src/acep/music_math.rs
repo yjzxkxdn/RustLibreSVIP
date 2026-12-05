@@ -199,7 +199,7 @@ impl HermiteInterpolator {
         Self { points }
     }
 
-    fn slope_at(&self, point_index: usize) -> f64 {
+    pub fn slope_at(&self, point_index: usize) -> f64 {
         let last_index = self.points.len() - 1;
         if point_index == 0 || point_index == last_index {
             return 0.0;
@@ -208,6 +208,12 @@ impl HermiteInterpolator {
         let last_k = slope(point, self.points[point_index - 1]);
         let next_k = slope(point, self.points[point_index + 1]);
         let kk = last_k * next_k;
+        if !kk.is_finite() {
+            // Duplicate ticks (as ACE Studio exports at note boundaries) make
+            // slope NaN or infinite; NaN would bypass the guard below and
+            // 1/0 would divide by zero, so flatten it (2.9.3).
+            return 0.0;
+        }
         if kk <= 0.0 {
             0.0
         } else {
@@ -224,7 +230,7 @@ impl HermiteInterpolator {
             };
             return vec![value; xs.len()];
         }
-        if self.points.len() == 2 {
+        if self.points.len() == 2 && self.points[0].0 != self.points[1].0 {
             return xs
                 .iter()
                 .map(|&x| linear_interpolation(x, self.points[0], self.points[1]))

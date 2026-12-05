@@ -729,6 +729,7 @@ impl SynthVGenerator {
         let language = self.options.language_override.value();
         let current_note = &notes[0];
         let mut current_sv_note = self.generate_note(current_note);
+        current_sv_note.attributes.even_syllable_duration = current_note.even_syllable_duration;
         let mut current_phone_marks = default_phone_marks(
             self.lyrics_phonemes.first().map(String::as_str).unwrap_or(""),
             language,
@@ -767,6 +768,7 @@ impl SynthVGenerator {
                 .map(String::as_str)
                 .unwrap_or("");
             let mut next_sv_note = self.generate_note(next_note);
+            next_sv_note.attributes.even_syllable_duration = next_note.even_syllable_duration;
             let next_phone_marks = default_phone_marks(next_phoneme, language);
             let current_main_part_edited = current_phone_marks.get(1).copied().unwrap_or(0.0)
                 > 0.0

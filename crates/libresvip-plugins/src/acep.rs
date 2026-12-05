@@ -21,7 +21,7 @@ mod generator;
 mod interval;
 mod io;
 mod model;
-mod music_math;
+pub(crate) mod music_math;
 mod options;
 mod parser;
 mod singers;

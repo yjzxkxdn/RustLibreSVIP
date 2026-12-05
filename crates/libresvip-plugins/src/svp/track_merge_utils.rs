@@ -1,27 +1,33 @@
 //! Port of `libresvip.plugins.svp.track_merge_utils`.
+//!
+//! Merging a group into its main track replaces the main parameter curves over
+//! the tick ranges the group covers. 2.9.3 rewrote both helpers around binary
+//! search: the old code walked the point lists with `find_index` /
+//! `find_last_index` and, worse, rebuilt the curve from a filtered slice that
+//! dropped every point between the two cut indexes.
 
 use libresvip_core::model::base::{Note, ParamCurve, Params, SingingTrack};
 use libresvip_core::model::point::Point;
 
-use crate::svp::math_utils::{find_index, find_last_index, py_round, RangeInterval};
+use crate::svp::math_utils::{py_round, Interpolation, RangeInterval};
 
-fn py_slice_prefix(items: &[Point], index: isize) -> Vec<Point> {
-    if index >= 0 {
-        items[..items.len().min(index as usize)].to_vec()
-    } else {
-        let keep = items.len().saturating_sub(index.unsigned_abs());
-        items[..keep].to_vec()
+/// `_value_at_cut` — the interpolated value of `points` at `x`, using the
+/// segment `[points[index - 1], points[index]]`, unless either end is the
+/// interruption sentinel.
+fn value_at_cut(points: &[Point], index: usize, x: i64, interruption: Option<i64>) -> Option<i64> {
+    if index == 0 || index >= points.len() {
+        return None;
     }
-}
-
-fn py_slice_from(items: &[Point], index: isize) -> Vec<Point> {
-    if index >= 0 {
-        let start = items.len().min(index as usize);
-        items[start..].to_vec()
-    } else {
-        let start = items.len().saturating_sub(index.unsigned_abs());
-        items[start..].to_vec()
+    let left = points[index - 1];
+    let right = points[index];
+    if Some(left.y) == interruption || Some(right.y) == interruption {
+        return None;
     }
+    Some(py_round(Interpolation::Linear.interpolate(
+        x as f64,
+        (left.x as f64, left.y as f64),
+        (right.x as f64, right.y as f64),
+    )))
 }
 
 /// `param_curve_override_with`.
@@ -30,108 +36,91 @@ pub fn param_curve_override_with(
     override_curve: &ParamCurve,
     start: i64,
     end: i64,
-    termination: i64,
+    interruption: Option<i64>,
 ) {
-    let mut inserted_points: Vec<Point> = Vec::new();
-    let main_points = &main_curve.points;
-    let main_count = main_points.len();
-    let main_left_index = find_last_index(main_points, |point| point.x <= start);
-    let main_right_index = find_index(main_points, |point| point.x > end);
-    let override_points = &override_curve.points;
-    let override_count = override_points.len();
-    let override_left_index = find_last_index(override_points, |point| point.x <= start);
-    let override_right_index = find_index(override_points, |point| point.x > end);
-
-    let main_left_defined = 0 <= main_left_index
-        && main_left_index < main_count as isize - 1
-        && main_points[main_left_index as usize].x != termination
-        && main_points[main_left_index as usize + 1].x != termination;
-    let main_right_defined = 0 < main_right_index
-        && main_right_index <= main_count as isize - 1
-        && main_points[main_right_index as usize - 1].x != termination
-        && main_points[main_right_index as usize].x != termination;
-    let override_left_defined = 0 <= override_left_index
-        && override_left_index < override_count as isize - 1
-        && override_points[override_left_index as usize].x != termination
-        && override_points[override_left_index as usize + 1].x != termination;
-    let override_right_defined = 0 < override_right_index
-        && override_right_index <= override_count as isize - 1
-        && override_points[override_right_index as usize - 1].x != termination
-        && override_points[override_right_index as usize].x != termination;
-
-    if main_left_defined {
-        let left = &main_points[main_left_index as usize];
-        let next = &main_points[main_left_index as usize + 1];
-        let r = (start - left.x) as f64 / (next.x - left.x) as f64;
-        inserted_points.push(Point::new(
-            start,
-            py_round(r * (next.y + left.y) as f64 * (1.0 - r)),
-        ));
+    let override_points = override_curve.points.clone();
+    if override_points.is_empty() {
+        return;
     }
-    if main_left_defined ^ override_left_defined {
-        inserted_points.push(Point::new(start, termination));
-    }
-    if override_left_defined {
-        let left = &override_points[override_left_index as usize];
-        let next = &override_points[override_left_index as usize + 1];
-        let r = (start - left.x) as f64 / (next.x - left.x) as f64;
-        inserted_points.push(Point::new(
-            start,
-            py_round(r * (next.y + left.y) as f64 * (1.0 - r)),
-        ));
-    }
-    let mut index = override_left_index + 1;
-    while index < override_right_index {
-        inserted_points.push(override_points[index as usize]);
-        index += 1;
-    }
-    if override_right_defined {
-        let previous = &override_points[override_right_index as usize - 1];
-        let right = &override_points[override_right_index as usize];
-        let r = (end - previous.x) as f64 / (right.x - previous.x) as f64;
-        inserted_points.push(Point::new(
-            end,
-            py_round(r * (right.y + previous.y) as f64 * (1.0 - r)),
-        ));
-    }
-    if main_right_defined ^ override_right_defined {
-        inserted_points.push(Point::new(end, termination));
-    }
-    if main_right_defined {
-        let previous = &main_points[main_right_index as usize - 1];
-        let right = &main_points[main_right_index as usize];
-        let r = (end - previous.x) as f64 / (right.x - previous.x) as f64;
-        inserted_points.push(Point::new(
-            end,
-            py_round(r * (right.y + previous.y) as f64 * (1.0 - r)),
-        ));
+    let main_left = main_curve.points.partition_point(|point| point.x < start);
+    let main_right = main_curve.points.partition_point(|point| point.x <= end);
+    let override_left = override_points.partition_point(|point| point.x < start);
+    let override_right = override_points.partition_point(|point| point.x <= end);
+    let replacement: Vec<Point> = override_points[override_left.min(override_points.len())
+        ..override_right.min(override_points.len())]
+        .to_vec();
+    if main_left == main_right
+        && replacement.is_empty()
+        && main_curve.points[main_left.saturating_sub(1)..(main_left + 1).min(main_curve.points.len())]
+            == override_points[override_left.saturating_sub(1)
+                ..(override_left + 1).min(override_points.len())]
+    {
+        return;
     }
 
-    // Main points outside (main_left_index, main_right_index) are dropped.
-    let mut kept: Vec<Point> = Vec::new();
-    for (i, point) in main_points.iter().enumerate() {
-        if main_left_index < i as isize && (i as isize) < main_right_index {
-            kept.push(*point);
+    let cut_points = |x: i64,
+                      main_index: usize,
+                      override_index: usize,
+                      edge: Option<Point>|
+     -> Vec<Point> {
+        let outside = value_at_cut(&main_curve.points, main_index, x, interruption);
+        let exact = edge.map(|point| point.x == x).unwrap_or(false);
+        let inside = match edge {
+            Some(point) if exact => Some(point.y),
+            _ => value_at_cut(&override_points, override_index, x, interruption),
+        };
+        if outside.is_none() && (inside.is_none() || inside == interruption) {
+            return Vec::new();
         }
-    }
-    let mut result = py_slice_prefix(&kept, main_left_index);
-    result.extend(inserted_points);
-    result.extend(py_slice_from(&kept, main_left_index));
-    main_curve.points = result;
+        let fallback = interruption.unwrap_or(0);
+        let outside = outside.unwrap_or(fallback);
+        let inside = inside.unwrap_or(fallback);
+        if exact {
+            return if outside != inside {
+                vec![Point::new(x, outside)]
+            } else {
+                Vec::new()
+            };
+        }
+        if outside != inside {
+            vec![Point::new(x, outside), Point::new(x, inside)]
+        } else {
+            vec![Point::new(x, inside)]
+        }
+    };
+
+    let left = cut_points(
+        start,
+        main_left,
+        override_left,
+        replacement.first().copied(),
+    );
+    let right = cut_points(end, main_right, override_right, replacement.last().copied());
+    let mut spliced: Vec<Point> = Vec::new();
+    spliced.extend(left);
+    spliced.extend(replacement);
+    spliced.extend(right.into_iter().rev());
+    main_curve.points.splice(main_left..main_right, spliced);
 }
 
 /// `params_override_with`.
-pub fn params_override_with(main_params: &mut Params, override_params: &Params, start: i64, end: i64) {
-    param_curve_override_with(&mut main_params.pitch, &override_params.pitch, start, end, 0);
-    param_curve_override_with(&mut main_params.volume, &override_params.volume, start, end, 0);
-    param_curve_override_with(&mut main_params.breath, &override_params.breath, start, end, 0);
-    param_curve_override_with(&mut main_params.gender, &override_params.gender, start, end, 0);
+pub fn params_override_with(
+    main_params: &mut Params,
+    override_params: &Params,
+    start: i64,
+    end: i64,
+) {
+    // The pitch curve uses -100 as its "no pitch" sentinel.
+    param_curve_override_with(&mut main_params.pitch, &override_params.pitch, start, end, Some(-100));
+    param_curve_override_with(&mut main_params.volume, &override_params.volume, start, end, None);
+    param_curve_override_with(&mut main_params.breath, &override_params.breath, start, end, None);
+    param_curve_override_with(&mut main_params.gender, &override_params.gender, start, end, None);
     param_curve_override_with(
         &mut main_params.strength,
         &override_params.strength,
         start,
         end,
-        0,
+        None,
     );
 }
 
@@ -142,61 +131,23 @@ pub fn track_override_with(
     params: &Params,
     first_bar_tick: i64,
 ) {
-    let main_note_list = track.note_list.clone();
-    let mut interval = RangeInterval::new();
-    let mut main_left_index: isize = -1;
-    let mut main_right_index: isize = -1;
-    let mut i = 0usize;
-    while i < note_list.len() {
-        main_left_index = if main_left_index < main_note_list.len() as isize - 1 {
-            find_last_index(&main_note_list, |note| note.start_pos <= note_list[i].start_pos)
-        } else {
-            -1
-        };
-        let main_left_note = if main_left_index >= 0 {
-            main_note_list.get(main_left_index as usize)
-        } else {
-            None
-        };
-        let start = match main_left_note {
-            None => note_list[i].start_pos - 120,
-            Some(note) if note.end_pos() < note_list[i].start_pos - 120 => {
-                note_list[i].start_pos - 120
-            }
-            Some(note) => (note.end_pos() + note_list[i].start_pos).div_euclid(2),
-        };
-        while i < note_list.len() - 1 && note_list[i].end_pos() >= note_list[i + 1].start_pos {
-            i += 1;
+    let main_notes = &track.note_list;
+    let mut ranges: Vec<(i64, i64)> = Vec::with_capacity(note_list.len());
+    for note in note_list {
+        let index = main_notes.partition_point(|main| main.start_pos <= note.start_pos);
+        let mut start = note.start_pos - 120;
+        let mut end = note.end_pos() + 120;
+        if index > 0 && main_notes[index - 1].end_pos() >= start {
+            start = (main_notes[index - 1].end_pos() + note.start_pos).div_euclid(2);
         }
-        main_right_index = if main_right_index < main_note_list.len() as isize - 1 {
-            if main_left_index >= 0 {
-                let slice = &main_note_list[main_left_index as usize..];
-                find_index(slice, |note| note.start_pos > note_list[i].start_pos)
-            } else {
-                // Python `main_note_list[-1:]` shortcut.
-                let slice = &main_note_list[main_note_list.len().saturating_sub(1)..];
-                find_index(slice, |note| note.start_pos > note_list[i].start_pos)
-            }
-        } else {
-            -1
-        };
-        let main_right_note = if main_right_index >= 0 {
-            main_note_list.get(main_right_index as usize)
-        } else {
-            None
-        };
-        let end = match main_right_note {
-            None => note_list[i].end_pos() + 120,
-            Some(note) if note.start_pos > note_list[i].end_pos() + 120 => {
-                note_list[i].end_pos() + 120
-            }
-            Some(note) => (note.start_pos + note_list[i].end_pos()).div_euclid(2),
-        };
-        interval.union_with(&RangeInterval::from_pairs([(start, end)]));
-        i += 1;
+        if index < main_notes.len() && main_notes[index].start_pos <= end {
+            end = (note.end_pos() + main_notes[index].start_pos).div_euclid(2);
+        }
+        ranges.push((start, end));
     }
     track.note_list.extend(note_list.iter().cloned());
     track.note_list.sort_by_key(|note| note.start_pos);
+    let interval = RangeInterval::from_pairs(ranges);
     for (start, end) in interval.shift(first_bar_tick).sub_ranges() {
         params_override_with(&mut track.edited_params, params, start, end);
     }

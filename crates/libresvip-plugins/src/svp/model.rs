@@ -21,17 +21,17 @@ use crate::svp::constants::{
 };
 use crate::svp::math_utils::{position_to_ticks, py_round, RangeInterval};
 
-/// pydantic's lax `float | None` coercion: Synthesizer V writes
-/// `evenSyllableDuration` as a boolean, which pydantic accepts as `1.0`/`0.0`.
-pub(crate) fn pydantic_float_or_none<'de, D: Deserializer<'de>>(
+/// pydantic's lax `bool | None` coercion for `evenSyllableDuration`: older
+/// projects stored a float there, newer ones a real boolean.
+pub(crate) fn pydantic_bool_or_none<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<f64>, D::Error> {
+) -> std::result::Result<Option<bool>, D::Error> {
     struct V;
     impl<'de> serde::de::Visitor<'de> for V {
-        type Value = Option<f64>;
+        type Value = Option<bool>;
 
         fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-            formatter.write_str("a float, a boolean or null")
+            formatter.write_str("a boolean, a number or null")
         }
 
         fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
@@ -46,31 +46,31 @@ pub(crate) fn pydantic_float_or_none<'de, D: Deserializer<'de>>(
             self,
             deserializer: D,
         ) -> std::result::Result<Self::Value, D::Error> {
-            deserializer.deserialize_any(LaxFloatVisitor)
+            deserializer.deserialize_any(LaxBool)
         }
     }
-    struct LaxFloatVisitor;
-    impl<'de> serde::de::Visitor<'de> for LaxFloatVisitor {
-        type Value = Option<f64>;
+    struct LaxBool;
+    impl<'de> serde::de::Visitor<'de> for LaxBool {
+        type Value = Option<bool>;
 
         fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-            formatter.write_str("a float or a boolean")
-        }
-
-        fn visit_f64<E: serde::de::Error>(self, value: f64) -> std::result::Result<Self::Value, E> {
-            Ok(Some(value))
-        }
-
-        fn visit_i64<E: serde::de::Error>(self, value: i64) -> std::result::Result<Self::Value, E> {
-            Ok(Some(value as f64))
-        }
-
-        fn visit_u64<E: serde::de::Error>(self, value: u64) -> std::result::Result<Self::Value, E> {
-            Ok(Some(value as f64))
+            formatter.write_str("a boolean or a number")
         }
 
         fn visit_bool<E: serde::de::Error>(self, value: bool) -> std::result::Result<Self::Value, E> {
-            Ok(Some(if value { 1.0 } else { 0.0 }))
+            Ok(Some(value))
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, value: f64) -> std::result::Result<Self::Value, E> {
+            Ok(Some(value != 0.0))
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, value: i64) -> std::result::Result<Self::Value, E> {
+            Ok(Some(value != 0))
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, value: u64) -> std::result::Result<Self::Value, E> {
+            Ok(Some(value != 0))
         }
     }
     deserializer.deserialize_option(V)
@@ -79,7 +79,6 @@ pub(crate) fn pydantic_float_or_none<'de, D: Deserializer<'de>>(
 // ---------------------------------------------------------------------------
 // Points and parameter curves
 // ---------------------------------------------------------------------------
-
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SVPoint {
     pub offset: i64,
@@ -204,6 +203,14 @@ impl SVParamCurve {
         for index in 1..points.len() {
             if (points[index - 1].value - default_value).abs() < TOLERANCE
                 && (points[index].value - default_value).abs() < TOLERANCE
+                // In `cubic` mode the segment between two points also bends
+                // towards their neighbours, so a run only counts as "at the
+                // default" when those neighbours are too (2.9.3).
+                && (self.mode != "cubic"
+                    || ((index < 2
+                        || (points[index - 2].value - default_value).abs() < TOLERANCE)
+                        && (index + 1 == points.len()
+                            || (points[index + 1].value - default_value).abs() < TOLERANCE)))
             {
                 if start < end {
                     ranges.push((start, end));
@@ -488,13 +495,15 @@ pub struct SVNoteAttributes {
         skip_serializing_if = "Option::is_none"
     )]
     pub r_intonation: Option<f64>,
+    /// 2.9.3 reads this as a bool (it was `float` before); the generator feeds
+    /// the matching `Note.even_syllable_duration` back in.
     #[serde(
         rename = "evenSyllableDuration",
         alias = "even_syllable_duration",
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "pydantic_float_or_none"
+        deserialize_with = "pydantic_bool_or_none"
     )]
-    pub even_syllable_duration: Option<f64>,
+    pub even_syllable_duration: Option<bool>,
     #[serde(rename = "phonemes", skip_serializing_if = "Option::is_none")]
     pub phonemes: Option<Vec<SVPhonemeAttribute>>,
     #[serde(rename = "muted", skip_serializing_if = "Option::is_none")]

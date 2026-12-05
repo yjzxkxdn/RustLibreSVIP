@@ -510,6 +510,7 @@ impl SynthVParser {
         );
         note.length = position_to_ticks(sv_note.onset + sv_note.duration) - note.start_pos;
         note.lyric = SVNote::normalize_lyric(&sv_note.lyrics);
+        note.even_syllable_duration = sv_note.attributes.even_syllable_duration;
         if !sv_note.phonemes.is_empty() {
             let language = default_language(&sv_note.attributes, database);
             if language == "japanese" || language == "korean" {
@@ -922,7 +923,12 @@ impl SynthVParser {
                 .insert(sv_group.uuid.clone(), 0);
         }
 
-        for sv_track in &sv_project.tracks {
+        // 2.9.3 walks the tracks in studio display order (`disp_order`); the
+        // sort is stable, so equal orders keep the file order.
+        let mut ordered_tracks: Vec<&crate::svp::model::SVTrack> =
+            sv_project.tracks.iter().collect();
+        ordered_tracks.sort_by_key(|track| track.disp_order);
+        for sv_track in ordered_tracks {
             if let Some(track) = self.parse_track(sv_track)? {
                 project.track_list.push(track);
             }

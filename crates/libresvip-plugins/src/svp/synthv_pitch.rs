@@ -5,6 +5,8 @@ use std::cell::Cell;
 
 use libresvip_core::core::time_sync::TimeSynchronizer;
 
+use crate::acep::music_math::HermiteInterpolator;
+
 use crate::svp::math_utils::{
     bisect_left_f64, bisect_right, bisect_right_f64, py_round, RangeInterval,
 };
@@ -13,10 +15,6 @@ const MAX_BREAK: f64 = 0.01;
 const PORTAMENTO_HALFWIDTH_RATIO: f64 = 0.3;
 const HALFWIDTH_FLOOR_SECS: f64 = 1.0 / 256.0;
 const SIGMOID_EDGE_RESIDUAL_CENTS: f64 = 1.0;
-const SMART_ANCHOR_SMOOTHNESS_OFFSET: f64 = 0.25;
-const SMART_ANCHOR_SMOOTHNESS_LIMIT: f64 = 4.0;
-const SMART_ANCHOR_BLEND_FALLOFF: f64 = 10.0;
-const TICKS_IN_BEAT: f64 = 480.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NoteStruct {
@@ -91,13 +89,51 @@ impl PitchControlCurve {
     }
 }
 
+/// `PitchControlAnchorCurve` — drawn single points, joined by a Hermite spline
+/// whose tangents come from 2.9.3's `HermiteInterpolator` (TuneLab's algorithm)
+/// instead of the previous time-dependent "smart anchor" blend.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PitchControlAnchorCurve {
     pub ticks: Vec<i64>,
     pub values: Vec<f64>,
+    slopes: Vec<f64>,
 }
 
 impl PitchControlAnchorCurve {
+    pub fn new(ticks: Vec<i64>, values: Vec<f64>) -> Self {
+        let points: Vec<(f64, f64)> = ticks
+            .iter()
+            .zip(values.iter())
+            .map(|(tick, value)| (*tick as f64, *value))
+            .collect();
+        let interpolator = HermiteInterpolator::new(points);
+        let slopes = (0..ticks.len())
+            .map(|index| interpolator.slope_at(index))
+            .collect();
+        Self {
+            ticks,
+            values,
+            slopes,
+        }
+    }
+
+    /// `_interpolate`: linear with exactly two points, Hermite otherwise.
+    fn interpolate(&self, index: usize, ticks: i64) -> f64 {
+        let span = (self.ticks[index + 1] - self.ticks[index]) as f64;
+        if self.ticks.len() == 2 {
+            let t = (ticks - self.ticks[index]) as f64 / span;
+            return self.values[index] + (self.values[index + 1] - self.values[index]) * t;
+        }
+        let t = (ticks - self.ticks[index]) as f64 / span;
+        hermite_interpolate(
+            t,
+            self.values[index],
+            self.values[index + 1],
+            self.slopes[index] * span,
+            self.slopes[index + 1] * span,
+        )
+    }
+
     pub fn value_at_ticks(&self, ticks: i64) -> Option<f64> {
         let index = bisect_right(&self.ticks, &ticks).checked_sub(1)?;
         if self.ticks[index] == ticks {
@@ -107,43 +143,10 @@ impl PitchControlAnchorCurve {
         if next_index >= self.ticks.len() {
             return None;
         }
-        let start_tick = self.ticks[index];
-        let end_tick = self.ticks[next_index];
-        if ticks > end_tick {
+        if ticks > self.ticks[next_index] {
             return None;
         }
-        let curr_anchor = (start_tick, self.values[index]);
-        let next_anchor = (end_tick, self.values[next_index]);
-        let prev_anchor = index
-            .checked_sub(1)
-            .map(|prev| (self.ticks[prev], self.values[prev]));
-        let next_next_anchor = if next_index + 1 < self.ticks.len() {
-            Some((self.ticks[next_index + 1], self.values[next_index + 1]))
-        } else {
-            None
-        };
-        let m0 = smart_anchor_tangent(
-            prev_anchor,
-            curr_anchor,
-            next_anchor,
-            next_next_anchor,
-            true,
-        );
-        let m1 = smart_anchor_tangent(
-            prev_anchor,
-            curr_anchor,
-            next_anchor,
-            next_next_anchor,
-            false,
-        );
-        let t = (ticks - start_tick) as f64 / (end_tick - start_tick) as f64;
-        Some(hermite_interpolate(
-            t,
-            curr_anchor.1,
-            next_anchor.1,
-            m0,
-            m1,
-        ))
+        Some(self.interpolate(index, ticks))
     }
 
     pub fn domain(&self) -> RangeInterval {
@@ -166,41 +169,6 @@ fn hermite_interpolate(t: f64, p0: f64, p1: f64, m0: f64, m1: f64) -> f64 {
         + (t3 - t2) * m1
 }
 
-fn smart_anchor_tangent(
-    prev_anchor: Option<(i64, f64)>,
-    curr_anchor: (i64, f64),
-    next_anchor: (i64, f64),
-    next_next_anchor: Option<(i64, f64)>,
-    is_start_tangent: bool,
-) -> f64 {
-    let time_span = (next_anchor.0 - curr_anchor.0) as f64;
-    let (slope_left, slope_right) = if is_start_tangent {
-        match prev_anchor {
-            None => return next_anchor.1 - curr_anchor.1,
-            Some(prev) => (
-                (curr_anchor.1 - prev.1) / (curr_anchor.0 - prev.0) as f64,
-                (next_anchor.1 - curr_anchor.1) / time_span,
-            ),
-        }
-    } else {
-        match next_next_anchor {
-            None => return next_anchor.1 - curr_anchor.1,
-            Some(next_next) => (
-                (next_anchor.1 - curr_anchor.1) / time_span,
-                (next_next.1 - next_anchor.1) / (next_next.0 - next_anchor.0) as f64,
-            ),
-        }
-    };
-    let smoothness = (time_span / TICKS_IN_BEAT - SMART_ANCHOR_SMOOTHNESS_OFFSET).max(0.0);
-    let blend_factor = if smoothness <= SMART_ANCHOR_SMOOTHNESS_LIMIT {
-        1.0 / (smoothness * SMART_ANCHOR_BLEND_FALLOFF + 1.0)
-    } else {
-        0.0
-    };
-    let tangent_slope = blend_factor * slope_right + (1.0 - blend_factor) * slope_left;
-    tangent_slope * time_span
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PitchControlIntervalMap {
     pub curves: Vec<PitchControlCurve>,
@@ -208,6 +176,13 @@ pub struct PitchControlIntervalMap {
 }
 
 impl PitchControlIntervalMap {
+    /// Sort the curves by their first tick (the reference does this for the
+    /// anchor maps so the reverse lookup sees the nearest section).
+    pub fn sort_curves(&mut self) {
+        self.curves
+            .sort_by_key(|curve| curve.ticks.first().copied().unwrap_or(i64::MAX));
+    }
+
     pub fn append_curve(&mut self, curve: PitchControlCurve) {
         if curve.ticks.is_empty() {
             return;
@@ -235,14 +210,70 @@ impl PitchControlIntervalMap {
     }
 }
 
+/// A list of [`PitchControlAnchorCurve`]s with the same reverse lookup as
+/// [`PitchControlIntervalMap`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AnchorIntervalMap {
+    pub curves: Vec<PitchControlAnchorCurve>,
+    domain: RangeInterval,
+}
+
+impl AnchorIntervalMap {
+    pub fn append_curve(&mut self, curve: PitchControlAnchorCurve) {
+        if curve.ticks.is_empty() {
+            return;
+        }
+        self.domain.union_with(&curve.domain());
+        self.curves.push(curve);
+    }
+
+    /// Sort the curves by their first tick, like the reference does before the
+    /// binary lookup.
+    pub fn sort_curves(&mut self) {
+        self.curves
+            .sort_by_key(|curve| curve.ticks.first().copied().unwrap_or(i64::MAX));
+    }
+
+    pub fn get(&self, ticks: i64) -> Option<f64> {
+        for curve in self.curves.iter().rev() {
+            if let (Some(start), Some(end)) = (curve.ticks.first(), curve.ticks.last()) {
+                if *start <= ticks && ticks <= *end {
+                    if let Some(value) = curve.value_at_ticks(ticks) {
+                        return Some(value);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn domain(&self) -> RangeInterval {
+        self.domain.clone()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PitchControlLayerGenerator {
+    /// Drawn curves (`PitchControl.type == "curve"`), read first.
     pub interval_dict: PitchControlIntervalMap,
-    pub anchor_curve: Option<PitchControlAnchorCurve>,
+    /// Drawn single points grouped per note range, as an offset from the base
+    /// pitch layer.
+    pub anchor_offsets: AnchorIntervalMap,
+    /// Drawn single points grouped per individual note, as an absolute pitch.
+    pub anchor_absolute: AnchorIntervalMap,
 }
 
 impl PitchControlLayerGenerator {
-    pub fn new(pitch_controls: &[PitchControl]) -> Self {
+    /// `PitchControlLayerGenerator.__post_init__`.
+    ///
+    /// `note_ranges` are the merged note spans (notes closer than 0.1 s are
+    /// joined) and `individual_notes` the per-note spans; both are in ticks.
+    pub fn new(
+        pitch_controls: &[PitchControl],
+        note_ranges: &[(i64, i64)],
+        base_pitch_at_tick: &dyn Fn(i64) -> f64,
+        individual_notes: &[(i64, i64)],
+    ) -> Self {
         let mut result = Self::default();
         let mut anchors: Vec<(i64, f64)> = Vec::new();
         for pitch_control in pitch_controls {
@@ -270,48 +301,114 @@ impl PitchControlLayerGenerator {
                 anchors.push((pitch_control.pos, pitch_control.pitch * 100.0));
             }
         }
-        if anchors.len() >= 2 {
-            anchors.sort_by(|left, right| {
-                left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal)
-            });
-            let mut anchor_ticks: Vec<i64> = Vec::new();
-            let mut anchor_values: Vec<f64> = Vec::new();
-            for (anchor_pos, anchor_value) in anchors {
-                if let Some(last) = anchor_ticks.last() {
-                    if *last == anchor_pos {
-                        if let Some(value) = anchor_values.last_mut() {
-                            *value = anchor_value;
-                        }
-                        continue;
-                    }
-                }
-                anchor_ticks.push(anchor_pos);
-                anchor_values.push(anchor_value);
-            }
-            if anchor_ticks.len() >= 2 {
-                result.anchor_curve = Some(PitchControlAnchorCurve {
-                    ticks: anchor_ticks,
-                    values: anchor_values,
-                });
+        if anchors.is_empty() {
+            return result;
+        }
+        // `dict(sorted(anchors))`: later duplicates win.
+        anchors.sort_by_key(|(tick, _)| *tick);
+        let mut values_by_tick: Vec<(i64, f64)> = Vec::new();
+        for (tick, value) in anchors {
+            match values_by_tick.last_mut() {
+                Some((last_tick, last_value)) if *last_tick == tick => *last_value = value,
+                _ => values_by_tick.push((tick, value)),
             }
         }
-        result
-    }
+        let ticks: Vec<i64> = values_by_tick.iter().map(|(tick, _)| *tick).collect();
+        let value_at = |tick: i64| -> f64 {
+            let index = ticks.partition_point(|candidate| *candidate <= tick);
+            values_by_tick[index.saturating_sub(1)].1
+        };
 
-    pub fn value_at_ticks(&self, ticks: i64) -> Option<f64> {
-        if let Some(value) = self.interval_dict.get(ticks) {
-            return Some(value);
+        let mut assigned: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        for (index, (start, end)) in note_ranges.iter().enumerate() {
+            let mut left_bound = start - 240;
+            let mut right_bound = end + 240;
+            if index > 0 {
+                left_bound = left_bound.max((note_ranges[index - 1].1 + start).div_euclid(2) + 1);
+            }
+            if index + 1 < note_ranges.len() {
+                right_bound = right_bound.min((end + note_ranges[index + 1].0).div_euclid(2));
+            }
+            let left = ticks.partition_point(|tick| *tick < left_bound);
+            let right = ticks.partition_point(|tick| *tick <= right_bound);
+            let mut section: Vec<i64> = ticks[left.min(ticks.len())..right.min(ticks.len())].to_vec();
+            if section.is_empty() {
+                continue;
+            }
+            assigned.extend(section.iter().copied());
+            let mut values: Vec<f64> = section
+                .iter()
+                .map(|tick| value_at(*tick) - base_pitch_at_tick(*tick))
+                .collect();
+            if right < ticks.len() && section[section.len() - 1] < *end {
+                section.push(*end);
+                values.push(*values.last().unwrap_or(&0.0));
+            }
+            result.anchor_offsets.append_curve(PitchControlAnchorCurve::new(
+                section, values,
+            ));
         }
-        self.anchor_curve
-            .as_ref()
-            .and_then(|curve| curve.value_at_ticks(ticks))
+        for (tick, value) in &values_by_tick {
+            if assigned.contains(tick) {
+                continue;
+            }
+            result
+                .anchor_offsets
+                .append_curve(PitchControlAnchorCurve::new(
+                    vec![*tick],
+                    vec![*value - base_pitch_at_tick(*tick)],
+                ));
+        }
+        for (start, end) in individual_notes {
+            let left = ticks.partition_point(|tick| *tick < *start);
+            let right = ticks.partition_point(|tick| *tick <= *end);
+            let section: Vec<i64> = ticks[left.min(ticks.len())..right.min(ticks.len())].to_vec();
+            if section.len() >= 2 {
+                let values = section.iter().map(|tick| value_at(*tick)).collect();
+                result
+                    .anchor_absolute
+                    .append_curve(PitchControlAnchorCurve::new(section, values));
+            }
+        }
+        for pair in individual_notes.windows(2) {
+            let ((start, end), (next_start, next_end)) = (pair[0], pair[1]);
+            if end >= next_start {
+                continue;
+            }
+            // Only notes inside one merged range may be bridged.
+            if !note_ranges
+                .iter()
+                .any(|(range_start, range_end)| *range_start <= end && next_start <= *range_end)
+            {
+                continue;
+            }
+            let left = ticks.partition_point(|tick| *tick <= end);
+            let right = ticks.partition_point(|tick| *tick < next_start);
+            if left == 0 {
+                continue;
+            }
+            let left = left - 1;
+            if right < ticks.len()
+                && right == left + 1
+                && start <= ticks[left]
+                && ticks[right] <= next_end
+            {
+                let section = vec![ticks[left], ticks[right]];
+                let values = section.iter().map(|tick| value_at(*tick)).collect();
+                result
+                    .anchor_absolute
+                    .append_curve(PitchControlAnchorCurve::new(section, values));
+            }
+        }
+        result.anchor_offsets.sort_curves();
+        result.anchor_absolute.sort_curves();
+        result
     }
 
     pub fn domain(&self) -> RangeInterval {
         let mut result = self.interval_dict.domain();
-        if let Some(anchor_curve) = &self.anchor_curve {
-            result.union_with(&anchor_curve.domain());
-        }
+        result.union_with(&self.anchor_offsets.domain());
+        result.union_with(&self.anchor_absolute.domain());
         result
     }
 }
@@ -788,12 +885,41 @@ impl SynthVPitchSimulator {
         note_list: &[NoteStruct],
         pitch_controls: Option<&[PitchControl]>,
     ) -> Self {
+        let base_layer = BaseLayerGenerator::new(note_list);
         let pitch_control_layer = pitch_controls
             .filter(|controls| !controls.is_empty())
-            .map(PitchControlLayerGenerator::new);
+            .map(|controls| {
+                // Merged note ranges: consecutive notes closer than 0.1 s are
+                // joined, and every note keeps its own span for the absolute
+                // anchor sections.
+                let mut note_ranges: Vec<(i64, i64)> = Vec::new();
+                let mut individual_notes: Vec<(i64, i64)> = Vec::new();
+                for (index, note) in note_list.iter().enumerate() {
+                    let start = py_round(synchronizer.get_actual_ticks_from_secs(note.start));
+                    let end = py_round(synchronizer.get_actual_ticks_from_secs(note.end));
+                    individual_notes.push((start, end));
+                    if index > 0 && note.start - note_list[index - 1].end <= 0.1 {
+                        if let Some(last) = note_ranges.last_mut() {
+                            last.1 = end;
+                        }
+                    } else {
+                        note_ranges.push((start, end));
+                    }
+                }
+                let base_pitch_at_tick = |tick: i64| {
+                    base_layer
+                        .pitch_at_secs(synchronizer.get_actual_secs_from_ticks(tick))
+                };
+                PitchControlLayerGenerator::new(
+                    controls,
+                    &note_ranges,
+                    &base_pitch_at_tick,
+                    &individual_notes,
+                )
+            });
         Self {
             synchronizer,
-            base_layer: BaseLayerGenerator::new(note_list),
+            base_layer,
             gaussian_layer: GaussianLayerGenerator::new(note_list),
             vibrato_layer: VibratoLayerGenerator::new(note_list),
             pitch_control_layer,
@@ -809,8 +935,16 @@ impl SynthVPitchSimulator {
             py_round(self.synchronizer.get_actual_ticks_from_secs(secs))
         });
         if let Some(layer) = &self.pitch_control_layer {
-            if let Some(value) = layer.value_at_ticks(ticks) {
+            // Drawn curve wins, then an absolute anchor section, then a drawn
+            // point expressed as an offset from the base layer.
+            if let Some(value) = layer.interval_dict.get(ticks) {
                 return value;
+            }
+            if let Some(value) = layer.anchor_absolute.get(ticks) {
+                return value;
+            }
+            if let Some(offset) = layer.anchor_offsets.get(ticks) {
+                return self.base_layer.pitch_at_secs(secs) + offset;
             }
         }
         if self.base_layer.note_list.is_empty() {
