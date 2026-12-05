@@ -52,7 +52,6 @@ pub struct SynthVParser {
     instant_pitch: SVParamCurve,
     group_library: HashMap<String, SVGroup>,
     group_split_counts: HashMap<String, usize>,
-    tracks_from_groups: Vec<Track>,
     time_signatures: Vec<TimeSignature>,
 }
 
@@ -67,7 +66,6 @@ impl SynthVParser {
             instant_pitch: SVParamCurve::default(),
             group_library: HashMap::new(),
             group_split_counts: HashMap::new(),
-            tracks_from_groups: Vec::new(),
             time_signatures: Vec::new(),
         }
     }
@@ -724,7 +722,7 @@ impl SynthVParser {
         Ok(note_list)
     }
 
-    fn parse_track(&mut self, sv_track: &SVTrack) -> Result<Option<Track>> {
+    fn parse_track(&mut self, sv_track: &SVTrack) -> Result<Vec<Track>> {
         if sv_track.main_ref.is_instrumental {
             if self.options.import_instrumental_track {
                 if let Some(audio) = &sv_track.main_ref.audio {
@@ -737,10 +735,10 @@ impl SynthVParser {
                     track.solo = sv_track.mixer.solo;
                     track.pan = sv_track.mixer.pan;
                     track.volume = Self::parse_volume(sv_track.mixer.gain_decibel);
-                    return Ok(Some(Track::Instrumental(track)));
+                    return Ok(vec![Track::Instrumental(track)]);
                 }
             }
-            return Ok(None);
+            return Ok(Vec::new());
         }
 
         self.voice_settings = sv_track.main_ref.voice.clone();
@@ -762,6 +760,7 @@ impl SynthVParser {
             None,
             None,
         )?;
+        let mut group_tracks: Vec<Track> = Vec::new();
         let mut singing_track = SingingTrack {
             title: String::new(),
             ai_singer_name: sv_track.main_ref.database.name.clone(),
@@ -794,7 +793,7 @@ impl SynthVParser {
                     Some(&sv_track.main_group.parameters),
                     Some(&group.pitch_controls),
                 )?;
-                self.tracks_from_groups.push(Track::Singing(SingingTrack {
+                group_tracks.push(Track::Singing(SingingTrack {
                     title,
                     ai_singer_name: sv_ref.database.name.clone(),
                     note_list,
@@ -830,7 +829,7 @@ impl SynthVParser {
                         Some(&sv_track.main_group.parameters),
                         Some(&group.pitch_controls),
                     )?;
-                    self.tracks_from_groups.push(Track::Singing(SingingTrack {
+                    group_tracks.push(Track::Singing(SingingTrack {
                         title,
                         ai_singer_name: sv_ref.database.name.clone(),
                         note_list,
@@ -873,7 +872,9 @@ impl SynthVParser {
                 track.volume = Self::parse_volume(sv_track.mixer.gain_decibel);
             }
         }
-        Ok(Some(svip_track))
+        let mut tracks = vec![svip_track];
+        tracks.extend(group_tracks);
+        Ok(tracks)
     }
 
     fn group_for_ref(&self, sv_ref: &crate::svp::model::SVRef) -> Result<SVGroup> {
@@ -929,11 +930,8 @@ impl SynthVParser {
             sv_project.tracks.iter().collect();
         ordered_tracks.sort_by_key(|track| track.disp_order);
         for sv_track in ordered_tracks {
-            if let Some(track) = self.parse_track(sv_track)? {
-                project.track_list.push(track);
-            }
+            project.track_list.extend(self.parse_track(sv_track)?);
         }
-        project.track_list.extend(self.tracks_from_groups.drain(..));
         Ok(project)
     }
 }
