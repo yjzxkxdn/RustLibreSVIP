@@ -28,7 +28,7 @@ pub use options::{EnumVariant, OptionFieldDef, OptionKind, OptionValue, Options}
 pub use plugin::{Middleware, PluginInfo, SvsPlugin};
 
 /// Version of the Python implementation this port tracks.
-pub const VERSION: &str = "2.9.2";
+pub const VERSION: &str = "2.9.3";
 
 /// The UtaFormatix3 revision whose design this port follows (capability matrix,
 /// structured warnings, pitch semantics, Japanese lyrics, phoneme mapping and

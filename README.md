@@ -1,6 +1,6 @@
 # RustLibreSVIP
 
-**歌声合成工程转换器的 Rust 实现**：桌面 GUI、命令行和 WebAssembly 网页版共用一套转换核心。**双上游**：**LibreSVIP 2.9.2** 提供格式插件、OpenSVIP 轴心与 CLI/GUI/RPC 交互，**UtaFormatix3** 提供能力矩阵、结构化警告、音高语义层、日文歌词与音素映射等设计与算法。
+**歌声合成工程转换器的 Rust 实现**：桌面 GUI、命令行和 WebAssembly 网页版共用一套转换核心。**双上游**：**LibreSVIP 2.9.3** 提供格式插件、OpenSVIP 轴心与 CLI/GUI/RPC 交互，**UtaFormatix3** 提供能力矩阵、结构化警告、音高语义层、日文歌词与音素映射等设计与算法。
 
 [中文](#中文) · [English](#english)
 
@@ -10,7 +10,7 @@
 
 ### 这是什么
 
-* **43 种工程格式**：LibreSVIP 2.9.2 的 40 个插件全部移植（`.ustx` `.svp` `.acep` `.ust` `.vsqx` `.mid` `.musicxml` `.ppsf` `.tlp` `.nn` …），另外补上上游隔离区里的 `gj`、`msq`、`vsp` 三个格式，并把 `ppsf` 的 legacy 二进制容器做完。
+* **44 种工程格式**：LibreSVIP 2.9.3 的 41 个插件全部移植（`.ustx` `.svp` `.acep` `.ust` `.vsqx` `.mid` `.musicxml` `.ppsf` `.tlp` `.nn` `.vprx` …），另外补上上游隔离区里的 `gj`、`msq`、`vsp` 三个格式，并把 `ppsf` 的 legacy 二进制容器做完。
 * **11 个中间件**：LibreSVIP 的 6 个（音高变调、工程缩放、歌词发音转换、移除数字与标点、移除短静音、歌词替换）+ 本实现新增的 5 个（日文歌词、音素映射、颤音展开、音高量化、节奏量化）。
 * **一套核心三端共用**：`libresvip-cli`、`libresvip-gui`（egui）、`libresvip-web`（wasm32，零 import，无 wasm-bindgen、无 WASI）。
 
@@ -20,7 +20,7 @@
 
 | 来源 | 拿来了什么 | 没有拿什么 |
 | --- | --- | --- |
-| **LibreSVIP 2.9.2**（MIT，SoulMelody／岁月静好_初心不忘） | 40 个格式的读写、OpenSVIP `.json` 轴心模型、6 个中间件、CLI/GUI 交互与 RPC 协议 | — |
+| **LibreSVIP 2.9.3**（MIT，SoulMelody／岁月静好_初心不忘） | 41 个格式的读写、OpenSVIP `.json` 轴心模型、6 个中间件、CLI/GUI 交互与 RPC 协议 | — |
 | **UtaFormatix3**（Apache-2.0，SderColin，参考 `f3c8335`／2025-05） | 只借鉴设计与算法并自行实现：格式能力矩阵、结构化警告、音高语义层、颤音展开、日文歌词、音素映射、中间格式版本协商 | 没有引入它的格式集合；没有采用它的模板生成器方案（见 T9） |
 
 > UtaFormatix3 是 Apache-2.0，本仓库是 MIT。因此**没有复制它的代码**，只吸收上面列出的设计与算法思路。
@@ -39,14 +39,14 @@
 | T8 | 中间格式版本校验（`.json` 主版本、`.ufdata` 的 `formatVersion`） | `json.rs`、`ufdata.rs` |
 | T9 | 模板生成器（vsqx / vpr / s5p / ccs） | **未做**：这四套输出已被 golden 字节级钉住，再引一条等价生成路径收益低、风险高 |
 
-### 从 LibreSVIP 2.9.2 修掉的东西（因此输出与 Python 不同）
+### 曾经与上游不同的地方（2.9.3 已收敛）
 
-下面四条是上游的 bug。本实现按正常逻辑修了，并在 `testdata/golden/*/meta.json` 的 `deviations` 里逐条登记：
+下面四条是本实现独立修掉的上游 bug；上游从 2.9.3 起也修好了，所以**现在两边一致**，`testdata/golden` 由 2.9.3 生成，41 个插件全部对齐（`aisp` / `vspx` / `ust` / `vsqx` / `y77` / `mid` 都在其中）：
 
-1. **`aisp` 导入**：上游每处理一个 item 就把音高数组重新绑定到当前 item，再 `extend(自己)` —— 结果只剩最后一个 item，且每个点重复两次。现在按 item 顺序累积。
-2. **`vspx` 导入**：上游拿未偏移的 `param.time` 去减已经偏移过的 `prev_tick`，差值恒定多出一个 `first_bar_length`，真正的断点反而漏掉。现在两边在同一坐标系。
-3. **`key_number == 0`**：上游 `if value:` 把 0 当"没有基音"，C-1 音符没有音高。现在 0 是合法音高（`ust`、`vpr`、`vsqx`、`y77`、`aisp` 里的同类判断一并修）。
-4. **`replace_lyric` 中间件**：上游把 `replace_lyric(text, replacement)` 的参数传反，任何非空规则集都抛 `TypeError`。现在按规则顺序做正则替换。
+1. **`aisp` 导入**：上游曾每处理一个 item 就把音高数组重新绑定到当前 item，再 `extend(自己)` —— 结果只剩最后一个 item，且每个点重复两次。现在按 item 顺序累积（2.9.3 也改成 `item_pitch_points`）。
+2. **`vspx` 导入**：上游曾拿未偏移的 `param.time` 去减已经偏移过的 `prev_tick`，差值恒定多出一个 `first_bar_length`，真正的断点反而漏掉。现在两边在同一坐标系（2.9.3 同样改成 `cur_tick - prev_tick`）。
+3. **`key_number == 0`**：上游曾用 `if value:` 把 0 当"没有基音"，C-1 音符没有音高。现在 0 是合法音高（`ust`、`vpr`、`vsqx`、`y77`、`aisp` 里的同类判断一并处理，2.9.3 也已直接取值）。
+4. **`replace_lyric` 中间件**：上游曾把 `replace_lyric(text, replacement)` 的参数传反，任何非空规则集都抛 `TypeError`。现在按规则顺序做正则替换（2.9.3 同样修了实参顺序）。
 
 其余是性能与健壮性修复，**不改变输出字节**：时间轴重映射改前缀和、tempo 表共享、曲线所有权改写、Vocaloid 系列音高缓存的 `Vec`→`HashMap`（`vsqx`/`vsq`/`xvsq`/`vpr` 从 12 s 降到 0.4 s）、`<divisions>`/`ticks_per_beat`/拍号分母为 0 时明确报错、`svip3` 的 int32 溢出报错、设置文件原子写入。
 
@@ -54,7 +54,10 @@
 
 * **`.svp` 默认不写音素层**（`write_phonemes=false`）：Python 会给每个音符写 `normalize_phoneme`。打开该选项即按 SynthV 记法写入；`.acep` 的 `write_syllable` 默认 `true`，与 Python 一致。
 * **解析器不把歌词抄成"发音"**（`ustx` / `mid` / `vspx` / `svip3`），否则拼音歌词会被写进音素层。
-* **支持 USTX 0.10（OpenUtau 1.571+）**：`masked_curves` 里的绝对音高曲线会真正导入 —— `pito`（用户覆盖）有值处覆盖音高，没有 `pitd` 时用 `rpit`（渲染音高）兜底；音符 `tuning` 计入音高。上游 2.9.2 只把 `MaskedCurve` 加进了类型联合，字段本身没有接收，数据被 pydantic 静默丢掉。同时 `voice_parts: null` 这类空列表也能读了。
+* **支持 USTX 0.10（OpenUtau 1.571+）**：`masked_curves` 里的绝对音高曲线会真正导入 —— `pito`（用户覆盖）有值处覆盖音高，没有 `pitd` 时用 `rpit`（渲染音高）兜底；音符 `tuning` 计入音高。同时 `voice_parts: null` 这类空列表也能读了。
+* **`.vprx`（VOCALOID7）**：与 `.vpr` 同一个 ZIP 容器，但 `voice` 从片段移到轨道、`soloState` 取代 `isSoloMode`，并有 `takeNumber` / `isTrackOn` / `measureOffset` / `aiCurveModel` / 每位歌手的 `version`。写出的归档与上游仅差 ZIP 时间戳。
+* **`.tsmsln`（VoiSona Mobile）内嵌音频**：`ModileAudioData` 是 `<字节数>.<体>`，体是按 6 bit LSB-first 打包的 FLAC（不是标准 base64），可解出为 `<工程名>_N.flac` 并作为伴奏轨导入，导出时逐条伴奏轨回写。
+* **`.vfp`（VOX Factory）写 0.17 版布局**：0.14 起画出的音高从音符移到片段的 pitch point bank，0.13+ 又跳过应用的旧版迁移链，所以 `projectType` / `master` / `forceMonophonic` / `isRomaji` 等字段都必须显式写出，片段只拥有起点落在其内的音符，音高每 20 tick 采样一次并在 `-100` 处断开（每段末点 `connected=false`）。
 * 新增三个 CLI 表面：`proj convert --middleware <id>`、`--strict-warnings`、`plugin capabilities [--json]`；**交互提问仍与 Python 完全一致**（6 个中间件，顺序相同），新增的 5 个中间件不参与提问。
 * 新增的 3 个格式后缀（`gj` / `msq` / `vsp`）会出现在"支持的扩展名"报错列表里。
 * `--help` 排版、错误信息文案与 Python 不同；音频时长探测只支持 RIFF/WAVE（上游用 MediaInfo/libsndfile）；`utf-32` 文本编码不受支持。
@@ -206,7 +209,7 @@ npm run check-abi             # 直接驱动 wasm 的 C ABI，跑一次 json→u
 npm run check-page            # 页面静态 id 检查，不需要 wasm
 ```
 
-`check-ui` 会验证：43 个格式都注册了、Ustx 的 5 个输入选项与 ACE 的 8 个输出选项都渲染出来、每个控件都带 `data-side`（这正是 1.1.1 修的那个崩溃）、翻转开关后角标变成"1 项已改"、控制台无异常。任何一条不满足就返回非零。
+`check-ui` 会验证：44 个格式都注册了、Ustx 的 5 个输入选项与 ACE 的 8 个输出选项都渲染出来、每个控件都带 `data-side`（这正是 1.1.1 修的那个崩溃）、翻转开关后角标变成"1 项已改"、控制台无异常。任何一条不满足就返回非零。
 
 GUI 安装（重置完整性标签 + 开始菜单快捷方式）：
 
@@ -219,7 +222,7 @@ powershell -ExecutionPolicy Bypass -File .\install-gui.ps1 -Build
 * **不要把仓库放在“低完整性”目录里运行编译产物**（某些 sandbox / agent 工作区会给目录打上 Low 标签）。在那里编出来的 exe 会被 Windows 当作不可信程序：双击弹“安全警告”，进程以低权限启动，连 `%TEMP%` 都写不了。用 `install-gui.ps1` 复制到 `%LOCALAPPDATA%\Programs` 并重置完整性级别即可。
 * 程序未做代码签名，首次运行可能触发 SmartScreen，选“仍要运行”；从命令行启动不会弹。
 * wasm 构建需要 `wasm32-unknown-unknown` target；`[profile.wasm]` 使用 `opt-level="z"`（体积优先，转换约慢 7%）。部署形态按 **brotli -11 压缩后**的体积算：当前 1,894,858 字节（原始 6,015,525）；相对移植前的 1,791,914（原始 5,614,286）增加约 5.8%，来源是新增的 gj / msq / vsp / ppsf-legacy 四个格式与语义层。
-* 测试：`cargo test --workspace`（158 个测试 + 逐格式 golden 对比 + 43 格式能力表一致性检查）。
+* 测试：`cargo test --workspace`（158 个测试 + 逐格式 golden 对比 + 44 格式能力表一致性检查）。
 * 网页版支持多文件批量转换和每个格式的选项面板（输入/输出选项由 `options_json` 动态渲染）；`split` / `merge` 目前在 CLI 和 GUI 中。
 
 ### 格式能力表
@@ -285,9 +288,9 @@ MIT，见 [LICENSE](LICENSE)。上游 LibreSVIP © SoulMelody（岁月静好_初
 
 ## English
 
-**RustLibreSVIP** is a Rust implementation built on two upstreams: [LibreSVIP](https://github.com/SoulMelody/LibreSVIP) 2.9.2 (format plugins, the OpenSVIP hub model, CLI/GUI/RPC) and [UtaFormatix3](https://github.com/sdercolin/utaformatix3) (`f3c8335`, design and algorithms only). It handles 43 singing-voice-synthesis project formats through one engine shared by a native CLI, a desktop GUI and a zero-import WebAssembly build.
+**RustLibreSVIP** is a Rust implementation built on two upstreams: [LibreSVIP](https://github.com/SoulMelody/LibreSVIP) 2.9.3 (format plugins, the OpenSVIP hub model, CLI/GUI/RPC) and [UtaFormatix3](https://github.com/sdercolin/utaformatix3) (`f3c8335`, design and algorithms only). It handles 44 singing-voice-synthesis project formats through one engine shared by a native CLI, a desktop GUI and a zero-import WebAssembly build.
 
-* **From LibreSVIP 2.9.2**: all 40 format plugins, the hub model and the CLI/GUI/RPC surface — byte-identical output for the golden fixtures (40/40), plus four intentional fixes of upstream bugs (recorded per format in `testdata/golden/*/meta.json`).
+* **From LibreSVIP 2.9.3**: all 41 format plugins, the hub model and the CLI/GUI/RPC surface — byte-identical output for the golden fixtures (41/41), plus four intentional fixes of upstream bugs (recorded per format in `testdata/golden/*/meta.json`).
 * **From UtaFormatix3** (design only, no code copied): the format-capability matrix, structured warnings, the pitch-semantics layer (RDP / resampling / interpolation / absolute↔relative), vibrato expansion, Japanese lyric detection with CV↔VCV, phoneme mapping and intermediate-format version negotiation. Its template-generator scheme (T9) was not adopted.
 * **Fast**: `ustx → acep` 24.7 s → **0.15 s**; `ustx → svp` 15.0 s → **0.06 s**; `ustx → vsqx` 14.89 s → **0.24 s** (a 4-minute, 937-note project). On a corpus of 111 real projects (352 native conversions, one process at a time) the median speed-up over the Python reference is **140×**, and a median **13.8×** over UtaFormatix3 (10.6×–22.0× per target format); converting continuously in one process costs **10.3 ms** per project (31.1 ms cold) and the wasm build settles at **15.9 ms** — see [docs/benchmark.md](docs/benchmark.md).
 * **WebAssembly ready**: the same core builds to a zero-import `.wasm` (5.06 MB after binaryen `-Oz`, 1.89 MB brotli); conversions run in the browser and the server only serves static files.
