@@ -8,11 +8,13 @@ use super::audio::audio_track_info;
 use super::interval_dict::{ppsf_key_interval_dict, KeyIntervalDict};
 use super::model::{
     PpsfAudioTrackEvent, PpsfAudioTrackItem, PpsfBaseSequence, PpsfCurvePoint, PpsfCurvePointSeq,
-    PpsfCurveType, PpsfDvlTrackEvent, PpsfDvlTrackItem, PpsfEventTrack, PpsfFileAudioData,
-    PpsfMeter, PpsfMeters, PpsfNote, PpsfParamPoint, PpsfProject, PpsfRegion, PpsfSeqParam,
-    PpsfSyllable, PpsfTempo, PpsfTempos,
+    PpsfCurveType, PpsfDvlTrackEvent, PpsfDvlTrackItem, PpsfEditF0Point, PpsfEventTrack,
+    PpsfFileAudioData, PpsfMeter, PpsfMeters, PpsfNote, PpsfParamPoint, PpsfProject, PpsfRegion,
+    PpsfSeqParam, PpsfSyllable, PpsfTempo, PpsfTempos, AC_UNSET, DEFAULT_PORTAMENTO_LENGTH,
+    DEFAULT_PORTAMENTO_OFFSET,
 };
 use super::util::py_round;
+use super::version_compatibility;
 use super::xsampa::symbols_for_lyric;
 
 pub struct PiaproStudioGenerator<'a> {
@@ -81,7 +83,19 @@ impl<'a> PiaproStudioGenerator<'a> {
                 ..Default::default()
             };
             let (track_events, ppsf_notes) = self.generate_notes(&track.note_list);
+            let mut track_events = track_events;
             event_track.notes = ppsf_notes;
+            let version = version_compatibility(self._options);
+            if version < version_compatibility::ABOVE_1_3_0 {
+                // The pre-1.3.0 layout carries the glide in the event's
+                // portamento envelope instead of the note's f0 points.
+                for track_event in &mut track_events {
+                    if let Some(envelope) = track_event.portamento_envelope.as_mut() {
+                        envelope.length = DEFAULT_PORTAMENTO_LENGTH;
+                        envelope.offset = DEFAULT_PORTAMENTO_OFFSET;
+                    }
+                }
+            }
             let region_length = track_events
                 .last()
                 .map(|event| event.pos + event.length)
@@ -93,22 +107,88 @@ impl<'a> PiaproStudioGenerator<'a> {
                 length: region_length,
                 ..Default::default()
             });
-            let key_interval_dict = ppsf_key_interval_dict(&track_events, &event_track.notes);
-            let (pitch_param, pitch_curve_point) = self.generate_pitch(
-                &track.edited_params.pitch,
-                &key_interval_dict,
-                &track.note_list,
-            );
-            event_track.curve_points.push(pitch_curve_point);
+            let parameters = if version >= version_compatibility::ABOVE_1_3_0 {
+                self.generate_f0_points(
+                    &track.edited_params.pitch,
+                    &track_events,
+                    &mut event_track.notes,
+                );
+                Vec::new()
+            } else {
+                let key_interval_dict =
+                    ppsf_key_interval_dict(&track_events, &event_track.notes);
+                let (pitch_param, pitch_curve_point) = self.generate_pitch(
+                    &track.edited_params.pitch,
+                    &key_interval_dict,
+                    &track.note_list,
+                );
+                event_track.curve_points.push(pitch_curve_point);
+                vec![pitch_param]
+            };
             dvl_tracks.push(PpsfDvlTrackItem {
                 name: track.title.clone(),
                 events: track_events,
-                parameters: vec![pitch_param],
+                parameters,
                 ..Default::default()
             });
             event_tracks.push(event_track);
         }
         dvl_tracks
+    }
+
+    /// `generate_f0_points` — the 1.3.0 layout: pitch moves out of a per-track
+    /// parameter curve and into per-note f0 samples.
+    fn generate_f0_points(
+        &self,
+        pitch: &ParamCurve,
+        events: &[PpsfDvlTrackEvent],
+        notes: &mut [PpsfNote],
+    ) {
+        let pitch_points = &pitch.points;
+        let mut seg_array_id: i64 = 19;
+        let note_count = notes.len().min(events.len());
+        for index in 0..note_count {
+            let event = &events[index];
+            let start = event.pos;
+            let end = event.pos + event.length;
+            let is_last = index + 1 == note_count;
+            let mut edit_points: Vec<PpsfEditF0Point> = Vec::new();
+            for point in pitch_points {
+                if (start <= point.x && point.x < end) || (is_last && point.x == end) {
+                    edit_points.push(PpsfEditF0Point {
+                        f0: py_round(point.y as f64),
+                        note_index: index as i64,
+                        position: point.x as i64,
+                        border_type: if index > 0 && edit_points.is_empty() {
+                            12
+                        } else {
+                            1
+                        },
+                        seg_array_id,
+                    });
+                }
+            }
+            if let Some(last) = edit_points.last_mut() {
+                last.border_type = 13;
+            }
+            let note = &mut notes[index];
+            note.edit_f0_points = if edit_points.is_empty() {
+                None
+            } else {
+                Some(edit_points)
+            };
+            note.portamento_offset = None;
+            note.portamento_length = None;
+            note.ac_portamento_status = Some(0);
+            note.ac_portamento_offset = Some(AC_UNSET);
+            note.ac_portamento_length = Some(AC_UNSET);
+            note.ac_edited_portamento_offset = Some(AC_UNSET);
+            note.ac_edited_portamento_length = Some(AC_UNSET);
+            note.ac_vibrato_status = Some(0);
+            note.ac_consonant_length_status = Some(0);
+            note.ac_voice_color_status = Some(0);
+            seg_array_id += 4;
+        }
     }
 
     fn generate_pitch(
@@ -332,4 +412,109 @@ fn find_index(notes: &[Note], pos: i64) -> i64 {
         .position(|note| note.start_pos <= pos && pos <= note.end_pos())
         .map(|index| index as i64)
         .unwrap_or(-1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libresvip_core::model::base::{Note, ParamCurve, SingingTrack, TimeSignature};
+    use libresvip_core::model::point::Point;
+    use libresvip_core::options::{OptionValue, Options};
+
+    fn project() -> Project {
+        let notes = vec![
+            Note {
+                start_pos: 0,
+                length: 480,
+                key_number: 60,
+                lyric: "la".to_owned(),
+                ..Default::default()
+            },
+            Note {
+                start_pos: 480,
+                length: 480,
+                key_number: 62,
+                lyric: "li".to_owned(),
+                ..Default::default()
+            },
+        ];
+        let pitch = ParamCurve::new(vec![
+            Point::new(0, -100),
+            Point::new(0, 6000),
+            Point::new(240, 6100),
+            Point::new(480, 6200),
+            Point::new(700, 6300),
+            Point::new(960, 6200),
+            Point::new(960, -100),
+        ]);
+        let mut track = SingingTrack::new("Track 1");
+        track.note_list = notes;
+        track.edited_params.pitch = pitch;
+        Project {
+            time_signature_list: vec![TimeSignature::new(0, 4, 4)],
+            song_tempo_list: vec![SongTempo::new(0, 120.0)],
+            track_list: vec![Track::Singing(track)],
+            ..Default::default()
+        }
+    }
+
+    fn generate(version: &str) -> PpsfProject {
+        let options = Options::from_pairs([(
+            "version_compatibility".to_owned(),
+            OptionValue::Str(version.to_owned()),
+        )]);
+        PiaproStudioGenerator::new(&options)
+            .generate_project(&project())
+            .expect("generate")
+    }
+
+    /// The 1.3.0 layout moves pitch into per-note f0 samples and drops the
+    /// per-track pitch parameter.
+    #[test]
+    fn version_1300_writes_f0_points_instead_of_a_pitch_parameter() {
+        let generated = generate("1300");
+        let track = &generated.ppsf.project.dvl_track.as_ref().unwrap()[0];
+        assert!(track.parameters.is_empty());
+        let event_track = &generated.ppsf.gui_settings.track_editor.event_tracks[0];
+        assert!(event_track.curve_points.is_empty());
+        let notes = &event_track.notes;
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].edit_f0_points.as_ref().map(Vec::len), Some(3));
+        // The first note starts before the second, so its first sample opens the
+        // segment; the last sample of every note closes it.
+        assert_eq!(notes[0].edit_f0_points.as_ref().unwrap()[0].border_type, 1);
+        assert_eq!(notes[0].edit_f0_points.as_ref().unwrap()[2].border_type, 13);
+        // 1300 keeps the glide in the f0 points, not in the note.
+        assert!(notes[0].portamento_offset.is_none());
+        assert_eq!(notes[0].ac_portamento_status, Some(0));
+        assert_eq!(notes[0].ac_portamento_offset, Some(AC_UNSET));
+    }
+
+    /// The pre-1.3.0 layout keeps the pitch parameter and writes the default
+    /// glide into the event's portamento envelope.
+    #[test]
+    fn version_below_1300_writes_a_pitch_parameter() {
+        let generated = generate("1222");
+        let track = &generated.ppsf.project.dvl_track.as_ref().unwrap()[0];
+        assert_eq!(track.parameters.len(), 1);
+        assert!(track.events.iter().all(|event| {
+            event
+                .portamento_envelope
+                .as_ref()
+                .is_some_and(|envelope| {
+                    envelope.length == DEFAULT_PORTAMENTO_LENGTH
+                        && envelope.offset == DEFAULT_PORTAMENTO_OFFSET
+                })
+        }));
+        let event_track = &generated.ppsf.gui_settings.track_editor.event_tracks[0];
+        assert_eq!(event_track.curve_points.len(), 1);
+        assert!(event_track
+            .notes
+            .iter()
+            .all(|note| note.edit_f0_points.is_none()));
+        assert!(event_track
+            .notes
+            .iter()
+            .all(|note| note.portamento_offset == Some(DEFAULT_PORTAMENTO_OFFSET)));
+    }
 }

@@ -14,6 +14,7 @@ pub(crate) mod legacy;
 pub(crate) mod legacy_generator;
 pub(crate) mod model;
 pub(crate) mod parser;
+pub(crate) mod portamento;
 pub(crate) mod util;
 pub(crate) mod xsampa;
 
@@ -22,10 +23,53 @@ use std::path::Path;
 
 use libresvip_core::error::{IoContext, LibreSvipError, Result};
 use libresvip_core::model::base::Project;
-use libresvip_core::options::{OptionFieldDef, Options};
+use libresvip_core::options::{EnumVariant, OptionFieldDef, Options};
 use libresvip_core::plugin::{PluginInfo, SvsPlugin};
 
 use crate::plugin_infos;
+
+/// `PpsfProjectVersionCompatibility` (IntEnum).
+pub mod version_compatibility {
+    /// Very old Piapro Studio: the legacy binary container.
+    pub const LEGACY_PPSF: i64 = 100;
+    /// Piapro Studio NT2 1.2.2.2 and below.
+    pub const BELOW_1_3_0: i64 = 1222;
+    /// Piapro Studio NT2 1.3.0 and up.
+    pub const ABOVE_1_3_0: i64 = 1300;
+}
+
+static PPSF_VERSION_VARIANTS: &[EnumVariant] = &[
+    EnumVariant {
+        name: "LEGACY_PPSF",
+        value: "100",
+        title: "Legacy binary format",
+    },
+    EnumVariant {
+        name: "BELOW_1_3_0",
+        value: "1222",
+        title: "Compatible with Piapro Studio NT2 1.2.2.2 and below",
+    },
+    EnumVariant {
+        name: "ABOVE_1_3_0",
+        value: "1300",
+        title: "Compatible with Piapro Studio NT2 1.3.0 and up",
+    },
+];
+
+/// Reads the `version_compatibility` option (an int-enum, so the value may be
+/// the number, the member name or a string holding either).
+pub fn version_compatibility(options: &Options) -> i64 {
+    let raw = options.str("version_compatibility", "1222");
+    let raw = raw.trim();
+    if let Ok(number) = raw.parse::<i64>() {
+        return number;
+    }
+    match raw {
+        "LEGACY_PPSF" => version_compatibility::LEGACY_PPSF,
+        "ABOVE_1_3_0" => version_compatibility::ABOVE_1_3_0,
+        _ => version_compatibility::BELOW_1_3_0,
+    }
+}
 
 pub struct PpsfPlugin;
 
@@ -52,16 +96,24 @@ impl SvsPlugin for PpsfPlugin {
         ]
     }
 
-    /// `OutputOptions(use_legacy_format=False)`.
+    /// `OutputOptions(version_compatibility=BELOW_1_3_0)`.
     fn output_options(&self) -> Vec<OptionFieldDef> {
-        vec![OptionFieldDef::bool(
-            "use_legacy_format",
-            "Export as legacy format",
-            false,
+        let mut field = OptionFieldDef::enumerated(
+            "version_compatibility",
+            "Project file version",
+            "PpsfProjectVersionCompatibility",
+            PPSF_VERSION_VARIANTS,
+            "BELOW_1_3_0",
         )
         .with_description(
-            "Export in the legacy binary PPSF format instead of the newer ZIP-based JSON format",
-        )]
+            "Pick the Piapro Studio version you will open the project with. The project layout \
+             below 1.3.0 is also readable by 1.3.0 and keeps the pitch closer to the imported \
+             curve; the 1.3.0 layout stores the pitch as per-note f0 points and lets the engine \
+             smooth it more. The legacy binary format targets very old versions.",
+        );
+        // `str(IntEnum.MEMBER)` prints the integer value.
+        field.default_repr = None;
+        vec![field]
     }
 
     fn load(&self, path: &Path, options: &Options) -> Result<Project> {
@@ -83,7 +135,7 @@ impl SvsPlugin for PpsfPlugin {
     }
 
     fn dump(&self, path: &Path, project: &Project, options: &Options) -> Result<()> {
-        if options.bool("use_legacy_format", false) {
+        if version_compatibility(options) == version_compatibility::LEGACY_PPSF {
             let bytes = legacy_generator::generate_legacy_project(project)?;
             libresvip_core::io::write(path, bytes).at_path(path)?;
             return Ok(());

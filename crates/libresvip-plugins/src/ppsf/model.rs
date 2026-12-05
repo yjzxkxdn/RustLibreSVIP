@@ -42,6 +42,51 @@ fn default_envelope() -> Option<PpsfEnvelope> {
     Some(PpsfEnvelope::default())
 }
 
+/// Default portamento offset of a note, in ticks.
+pub const DEFAULT_PORTAMENTO_OFFSET: i64 = -120;
+/// Default portamento length of a note, in ticks.
+pub const DEFAULT_PORTAMENTO_LENGTH: i64 = 180;
+/// "Automatic correction: unset", the sentinel Piapro Studio writes into the
+/// `ac-*` fields (`-DBL_MAX`).
+pub const AC_UNSET: f64 = -1.797_693_134_862_315_7e308;
+
+/// `PpsfF0Point` — one sample of the pitch the renderer produced
+/// (`base-f0-points`) or the user drew (`edit-f0-points`), in absolute ticks.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PpsfF0Point {
+    pub f0: i64,
+    #[serde(rename = "note-index")]
+    pub note_index: i64,
+    pub position: i64,
+}
+
+/// `PpsfEditF0Point`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PpsfEditF0Point {
+    pub f0: i64,
+    #[serde(rename = "note-index")]
+    pub note_index: i64,
+    pub position: i64,
+    #[serde(rename = "border-type")]
+    pub border_type: i64,
+    #[serde(rename = "seg-array-id")]
+    pub seg_array_id: i64,
+}
+
+impl Default for PpsfEditF0Point {
+    fn default() -> Self {
+        Self {
+            f0: 0,
+            note_index: 0,
+            position: 0,
+            border_type: 1,
+            seg_array_id: 0,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Curve points / parameters
 // ---------------------------------------------------------------------------
@@ -205,6 +250,31 @@ pub struct PpsfNote {
     pub note_gain_value: Option<i64>,
     #[serde(skip_serializing_if = "is_none", default = "some_zero")]
     pub note_param_edited_stats: Option<i64>,
+    /// The `ac-*` block is Piapro Studio 1.3.0's automatic-correction state: a
+    /// status per feature plus the portamento offset/length the engine computed
+    /// (in `AC_UNSET` when it has not run).
+    #[serde(rename = "ac-consonant_length-status", skip_serializing_if = "is_none")]
+    pub ac_consonant_length_status: Option<i64>,
+    #[serde(rename = "ac-vibrato-status", skip_serializing_if = "is_none")]
+    pub ac_vibrato_status: Option<i64>,
+    #[serde(rename = "ac-voice-color-status", skip_serializing_if = "is_none")]
+    pub ac_voice_color_status: Option<i64>,
+    #[serde(rename = "ac_portamento_status", skip_serializing_if = "is_none")]
+    pub ac_portamento_status: Option<i64>,
+    #[serde(rename = "ac_portamento_offset", skip_serializing_if = "is_none")]
+    pub ac_portamento_offset: Option<f64>,
+    #[serde(rename = "ac_portamento_length", skip_serializing_if = "is_none")]
+    pub ac_portamento_length: Option<f64>,
+    #[serde(rename = "ac_edited_portamento_offset", skip_serializing_if = "is_none")]
+    pub ac_edited_portamento_offset: Option<f64>,
+    #[serde(rename = "ac_edited_portamento_length", skip_serializing_if = "is_none")]
+    pub ac_edited_portamento_length: Option<f64>,
+    /// The 1.3.0 layout stores pitch as per-note f0 samples instead of one
+    /// parameter curve per track.
+    #[serde(rename = "base-f0-points", skip_serializing_if = "is_none")]
+    pub base_f0_points: Option<Vec<PpsfF0Point>>,
+    #[serde(rename = "edit-f0-points", skip_serializing_if = "is_none")]
+    pub edit_f0_points: Option<Vec<PpsfEditF0Point>>,
     #[serde(skip_serializing_if = "is_none", default = "some_180")]
     pub portamento_length: Option<i64>,
     #[serde(skip_serializing_if = "is_none", default = "some_minus_120")]
@@ -248,6 +318,16 @@ impl Default for PpsfNote {
             note_env_preset_id: some_default_2(),
             note_gain_value: some_zero(),
             note_param_edited_stats: some_zero(),
+            ac_consonant_length_status: None,
+            ac_vibrato_status: None,
+            ac_voice_color_status: None,
+            ac_portamento_status: None,
+            ac_portamento_offset: None,
+            ac_portamento_length: None,
+            ac_edited_portamento_offset: None,
+            ac_edited_portamento_length: None,
+            base_f0_points: None,
+            edit_f0_points: None,
             portamento_length: some_180(),
             portamento_offset: some_minus_120(),
             vibrato_depth: some_zero(),
@@ -648,9 +728,9 @@ pub struct PpsfDvlTrackEvent {
     pub length: i64,
     pub lyric: String,
     pub note_number: i64,
-    #[serde(skip_serializing_if = "is_none", default = "default_envelope")]
+    #[serde(skip_serializing_if = "is_none")]
     pub note_off_pit_envelope: Option<PpsfEnvelope>,
-    #[serde(skip_serializing_if = "is_none", default = "default_envelope")]
+    #[serde(skip_serializing_if = "is_none")]
     pub note_on_pit_envelope: Option<PpsfEnvelope>,
     #[serde(skip_serializing_if = "is_none", default = "default_envelope")]
     pub portamento_envelope: Option<PpsfEnvelope>,
@@ -688,13 +768,13 @@ impl Default for PpsfDvlTrackEvent {
             length: 0,
             lyric: String::new(),
             note_number: 0,
-            note_off_pit_envelope: default_envelope(),
-            note_on_pit_envelope: default_envelope(),
+            note_off_pit_envelope: None,
+            note_on_pit_envelope: None,
             portamento_envelope: default_envelope(),
             vib_depth: None,
             vib_rate: None,
             vib_setting_id: None,
-            portamento_type: 5,
+            portamento_type: crate::ppsf::portamento::EMITTED_PORTAMENTO_TYPE,
             pos: 0,
             protected: false,
             release_speed_rate: 1_400_000,

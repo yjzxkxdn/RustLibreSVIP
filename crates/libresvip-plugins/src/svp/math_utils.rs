@@ -46,6 +46,9 @@ pub enum Interpolation {
     Linear,
     Cosine,
     Cubic,
+    /// `quadratic_easing_in_out_interpolation`, added in 2.9.3. Piapro Studio's
+    /// glide uses it; the SVP reader never does.
+    QuadraticEaseInOut,
 }
 
 impl Interpolation {
@@ -66,6 +69,13 @@ impl Interpolation {
             Interpolation::Linear => r,
             Interpolation::Cosine => (1.0 - (r * std::f64::consts::PI).cos()) / 2.0,
             Interpolation::Cubic => (3.0 - 2.0 * r) * r * r,
+            Interpolation::QuadraticEaseInOut => {
+                if r <= 0.5 {
+                    2.0 * r * r
+                } else {
+                    1.0 - 2.0 * (1.0 - r) * (1.0 - r)
+                }
+            }
         };
         y0 + (y1 - y0) * factor
     }

@@ -3,7 +3,7 @@
 use libresvip_core::core::lyric_phoneme::japanese::is_legato_char;
 use libresvip_core::error::Result;
 use libresvip_core::model::base::{
-    InstrumentalTrack, Note, Project, SingingTrack, SongTempo, TimeSignature,
+    InstrumentalTrack, Note, ParamCurve, Project, SingingTrack, SongTempo, TimeSignature,
 };
 use libresvip_core::model::point::Point;
 use libresvip_core::options::Options;
@@ -11,7 +11,7 @@ use libresvip_core::options::Options;
 use super::interval_dict::ppsf_key_interval_dict;
 use super::model::{
     PpsfAudioTrackItem, PpsfCurveType, PpsfDvlTrackEvent, PpsfDvlTrackItem, PpsfEventTrack,
-    PpsfMeters, PpsfProject, PpsfTempos,
+    PpsfMeters, PpsfNote, PpsfProject, PpsfTempos,
 };
 use super::util::py_round;
 
@@ -97,6 +97,16 @@ impl<'a> PiaproStudioNtParser<'a> {
                     mute: event_track.mute_solo < 0,
                     ..Default::default()
                 };
+                if self.options.bool("import_pitch", true)
+                    && event_track
+                        .notes
+                        .iter()
+                        .any(|note| {
+                            note.edit_f0_points.is_some() || note.base_f0_points.is_some()
+                        })
+                {
+                    singing_track.edited_params.pitch = parse_f0_pitch(&event_track.notes);
+                }
                 for parameter in &track.parameters {
                     let Some(base_sequence) = parameter.base_sequence.as_ref() else {
                         continue;
@@ -126,6 +136,31 @@ impl<'a> PiaproStudioNtParser<'a> {
         }
         Ok(tracks)
     }
+}
+
+/// `parse_f0_pitch` — the 1.3.0 layout stores pitch as per-note f0 samples in
+/// absolute ticks; `position` shares the same tick space as the event `pos`.
+///
+/// Unlike the `pitch_bend` branch below, the reference does *not* add
+/// `first_bar_ticks` here, so neither does this port: the two paths disagree
+/// upstream and the loaded project has to match it exactly.
+fn parse_f0_pitch(notes: &[PpsfNote]) -> ParamCurve {
+    let mut points: Vec<Point> = Vec::new();
+    for note in notes {
+        if let Some(edit) = note.edit_f0_points.as_deref() {
+            points.extend(edit.iter().map(|point| Point::new(point.position, point.f0)));
+        } else if let Some(base) = note.base_f0_points.as_deref() {
+            points.extend(base.iter().map(|point| Point::new(point.position, point.f0)));
+        }
+    }
+    points.sort_by_key(|point| point.x);
+    let mut deduped: Vec<Point> = Vec::with_capacity(points.len());
+    for point in points {
+        if deduped.last().map(|last| last.x) != Some(point.x) {
+            deduped.push(point);
+        }
+    }
+    ParamCurve::new(deduped)
 }
 
 /// `parse_time_signatures`.

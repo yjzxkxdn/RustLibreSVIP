@@ -395,8 +395,9 @@ fn ppsf_legacy_round_trip_matches_python() {
             .output_options()
             .into_iter()
             .map(|def| {
-                let value = if def.key == "use_legacy_format" {
-                    OptionValue::Bool(true)
+                let value = if def.key == "version_compatibility" {
+                    // `LEGACY_PPSF`
+                    OptionValue::Str("100".to_owned())
                 } else {
                     def.default.clone()
                 };

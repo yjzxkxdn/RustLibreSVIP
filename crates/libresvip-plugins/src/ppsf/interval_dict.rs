@@ -1,19 +1,25 @@
 //! Port of `libresvip.plugins.ppsf.ppsf_interval_dict`.
 //!
 //! Python builds a `portion.IntervalDict` mapping tick ranges to either a
-//! constant note number or a cosine-eased interpolation between two note
-//! numbers. `IntervalDict.__setitem__` overwrites the parts of earlier ranges
-//! that it covers, so for point lookups the *last* inserted range containing a
-//! tick wins; this implementation reproduces that with an insertion-ordered list.
+//! constant note number or an interpolation between two note numbers.
+//! `IntervalDict.__setitem__` overwrites the parts of earlier ranges that it
+//! covers, so for point lookups the *last* inserted range containing a tick
+//! wins; this implementation reproduces that with an insertion-ordered list.
+//!
+//! 2.9.3 moved the glide shape into `portamento.py`: the interpolation is chosen
+//! per note from its `portamento_type` instead of always being a cosine.
 
 use super::model::{PpsfDvlTrackEvent, PpsfNote};
+use super::portamento::{glide_interpolation, portamento_span};
+use crate::svp::math_utils::Interpolation;
 
 /// Value stored for a tick range.
 #[derive(Clone, Copy, Debug)]
 pub enum IntervalValue {
     Constant(f64),
-    /// `cosine_easing_in_out_interpolation` between two points.
+    /// A glide between two note numbers, shaped by the note's portamento type.
     Interpolation {
+        shape: Interpolation,
         x0: f64,
         y0: f64,
         x1: f64,
@@ -25,13 +31,17 @@ impl IntervalValue {
     pub fn evaluate(self, x: f64) -> f64 {
         match self {
             IntervalValue::Constant(value) => value,
-            IntervalValue::Interpolation { x0, y0, x1, y1 } => {
+            IntervalValue::Interpolation {
+                shape,
+                x0,
+                y0,
+                x1,
+                y1,
+            } => {
                 if x1 == x0 {
                     return y0;
                 }
-                let r = (x - x0) / (x1 - x0);
-                let eased = (1.0 - (r * std::f64::consts::PI).cos()) / 2.0;
-                y0 + (y1 - y0) * eased
+                shape.interpolate(x, (x0, y0), (x1, y1))
             }
         }
     }
@@ -70,6 +80,16 @@ impl KeyIntervalDict {
     }
 }
 
+/// `_note_span(event, note)`: the glide into `event.pos`, offset and length
+/// taken from the note.
+fn note_span(event: &PpsfDvlTrackEvent, note: &PpsfNote) -> (i64, i64) {
+    portamento_span(
+        event.pos,
+        note.portamento_offset.unwrap_or(0),
+        note.portamento_length.unwrap_or(0),
+    )
+}
+
 /// `ppsf_key_interval_dict(event_list, note_list)`.
 ///
 /// Note the (confusing but faithful) naming in the Python source: the
@@ -81,9 +101,11 @@ pub fn ppsf_key_interval_dict(
 ) -> KeyIntervalDict {
     let mut interval_dict = KeyIntervalDict::new();
     if event_list.len() == 1 {
-        interval_dict.insert(0.0, f64::INFINITY, IntervalValue::Constant(
-            event_list[0].note_number as f64,
-        ));
+        interval_dict.insert(
+            0.0,
+            f64::INFINITY,
+            IntervalValue::Constant(event_list[0].note_number as f64),
+        );
         return interval_dict;
     }
     let count = event_list.len().min(note_list.len());
@@ -95,52 +117,48 @@ pub fn ppsf_key_interval_dict(
         let prev_note = &note_list[index];
         let next_event = &event_list[index + 1];
         let next_note = &note_list[index + 1];
-        let prev_portamento_end = prev_event.pos
-            + prev_note.portamento_offset.unwrap_or(-120)
-            + prev_note.portamento_length.unwrap_or(180);
+        let (_, prev_end) = note_span(prev_event, prev_note);
         if index == 0 {
             interval_dict.insert(
                 0.0,
-                prev_portamento_end as f64,
+                prev_end as f64,
                 IntervalValue::Constant(prev_event.note_number as f64),
             );
         }
-        if next_note.portamento_length.unwrap_or(180) != 0 {
-            let next_portamento_start =
-                next_event.pos + next_note.portamento_offset.unwrap_or(-120);
-            if prev_portamento_end < next_portamento_start {
+        if next_note
+            .portamento_length
+            .is_some_and(|length| length != 0)
+        {
+            let (next_start, next_end) = note_span(next_event, next_note);
+            if prev_end < next_start {
                 interval_dict.insert(
-                    prev_portamento_end as f64,
-                    next_portamento_start as f64,
+                    prev_end as f64,
+                    next_start as f64,
                     IntervalValue::Constant(prev_event.note_number as f64),
                 );
             }
-            let next_portamento_end = next_event.pos
-                + next_note.portamento_offset.unwrap_or(-120)
-                + next_note.portamento_length.unwrap_or(180);
             interval_dict.insert(
-                next_portamento_start as f64,
-                next_portamento_end as f64,
+                next_start as f64,
+                next_end as f64,
                 IntervalValue::Interpolation {
-                    x0: next_portamento_start as f64,
+                    shape: glide_interpolation(next_event.portamento_type),
+                    x0: next_start as f64,
                     y0: prev_event.note_number as f64,
-                    x1: next_portamento_end as f64,
+                    x1: next_end as f64,
                     y1: next_event.note_number as f64,
                 },
             );
-        } else if prev_portamento_end < prev_event.end_pos() {
+        } else if prev_end < prev_event.end_pos() {
             interval_dict.insert(
-                prev_portamento_end as f64,
+                prev_end as f64,
                 prev_event.end_pos() as f64,
                 IntervalValue::Constant(prev_event.note_number as f64),
             );
         }
         if index + 2 == count {
-            let next_portamento_end = next_event.pos
-                + next_note.portamento_offset.unwrap_or(-120)
-                + next_note.portamento_length.unwrap_or(180);
+            let (_, last_end) = note_span(next_event, next_note);
             interval_dict.insert(
-                next_portamento_end as f64,
+                last_end as f64,
                 f64::INFINITY,
                 IntervalValue::Constant(next_event.note_number as f64),
             );
